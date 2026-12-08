@@ -4,38 +4,72 @@
 <meta charset="utf-8">
 <meta http-equiv="X-UA-Compatible" content="IE=edge">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SaaS_Sys_Win7 门店管理系统</title>
+<title>门店管理系统</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
-<div id="login" class="login-box">
-  <h1>门店管理系统</h1>
-  <p class="sub">Windows 7 本地版 / 局域网访问</p>
-  <form id="loginForm">
-    <label>用户名<br><input type="text" id="username" value="admin" autocomplete="off"></label>
-    <label>密码<br><input type="password" id="password" autocomplete="off"></label>
-    <button type="submit">登录</button>
-  </form>
-  <p class="hint">首次安装默认账号：admin / admin123，登录后请在“设置”中修改密码。</p>
-  <div id="loginMsg" class="msg"></div>
+
+<div id="login" class="login-wrap">
+  <div class="login-box">
+    <div class="login-logo">
+      <span class="mark">店</span>
+      <span class="txt">
+        <span class="t1">门店管理系统</span>
+        <span class="t2">Windows 7 本地版 / 局域网访问</span>
+      </span>
+    </div>
+    <h1>员工登录</h1>
+    <p class="sub">请使用店内向您分配的账号登录</p>
+    <form id="loginForm">
+      <label>用户名</label>
+      <input type="text" id="username" value="admin" autocomplete="off">
+      <label>密码</label>
+      <input type="password" id="password" autocomplete="off">
+      <button type="submit">登 录</button>
+    </form>
+    <p id="loginMsg" class="msg"></p>
+    <p class="login-hint">首次安装默认账号 admin / admin123，登录后请在「设置」中修改密码。</p>
+  </div>
 </div>
 
 <div id="app" style="display:none">
-  <div class="header">
-    <div class="brand">SaaS_Sys_Win7 <span id="version"></span></div>
-    <div class="header-right">
-      <span id="who"></span>
-      <button type="button" id="btnLogout">退出</button>
+  <div class="sidebar">
+    <div class="logo">
+      <span class="mark">店</span>
+      <span class="txt">
+        <span class="t1">门店管理</span><br>
+        <span class="t2" id="version">v-</span>
+      </span>
     </div>
+    <div class="shop-box" id="shopBox">当前门店：<b id="shopName">-</b><br>营业日：<b id="bizDay">-</b></div>
+    <div id="nav"></div>
+    <div class="sidebar-foot" id="footInfo">本地数据 / 每日自动备份</div>
   </div>
-  <div class="layout">
-    <div class="nav" id="nav"></div>
-    <div class="main">
-      <div id="banner" class="banner"></div>
-      <div id="content"></div>
+
+  <div class="main">
+    <div class="topbar">
+      <div class="crumb" id="crumb"></div>
+      <div class="topbar-right">
+        <span class="chip">今日收款 <b id="chipPaid">¥0.00</b></span>
+        <span class="user"><span class="avatar" id="avatar">管</span><span id="who">-</span></span>
+        <button type="button" class="btn btn-sm" id="btnLogout">退出</button>
+      </div>
     </div>
+    <div class="banner" id="banner"></div>
+    <div class="content" id="content"></div>
   </div>
 </div>
+
+<div id="modalMask" class="modal-mask" style="display:none">
+  <div class="modal">
+    <div class="modal-head"><span id="modalTitle"></span><span class="x" onclick="closeModal()">×</span></div>
+    <div class="modal-body" id="modalBody"></div>
+    <div class="modal-foot" id="modalFoot"></div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
 <script src="/app.js"></script>
 </body>
 </html>

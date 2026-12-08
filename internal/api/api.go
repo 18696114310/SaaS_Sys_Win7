@@ -422,6 +422,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, u *User) {
 	backups, _ := s.store.ListBackups()
 	writeOK(w, map[string]interface{}{
 		"version":             s.cfg.Version,
+		"shop_id":             s.cfg.ShopID,
 		"address":             s.cfg.Addr,
 		"database":            s.cfg.DBPath,
 		"integrity":           integrity,
