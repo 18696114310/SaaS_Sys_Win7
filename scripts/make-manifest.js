@@ -22,7 +22,7 @@ const manifest = {
   size: buffer.length,
   published_at: new Date().toISOString(),
   min_windows: 'Windows 7 SP1 x64',
-  notes: (process.env.NOTES || '').trim(),
+  notes: (process.env.NOTES || '').trim() || ('Release ' + version),
   signature: ''
 };
 

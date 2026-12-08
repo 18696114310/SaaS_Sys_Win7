@@ -35,7 +35,7 @@ jobs:
       - name: Generate release manifest
         env:
           VERSION: ${{ github.ref_name }}
-          NOTES: ${{ github.event.head_commit.message }}
+          NOTES: "Release ${{ github.ref_name }}"
         run: node scripts/make-manifest.js
 
       - name: Publish release
