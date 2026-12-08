@@ -1,0 +1,47 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go 1.20.14
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.20.14'
+
+      - name: Test
+        run: go test -p 1 ./...
+
+      - name: Build Windows 7 binary
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          GOOS=windows GOARCH=amd64 CGO_ENABLED=0 \
+          go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
+          -o dist/saas-sys-win7.exe ./cmd/saas-sys-win7
+
+      - name: Generate release manifest
+        env:
+          VERSION: ${{ github.ref_name }}
+          NOTES: ${{ github.event.head_commit.message }}
+        run: node scripts/make-manifest.js
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/saas-sys-win7.exe
+            dist/release-manifest.json
+          generate_release_notes: false

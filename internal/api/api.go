@@ -156,6 +156,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleBackup(w, r, user)
 	case "close-day":
 		s.handleCloseDay(w, r, user)
+	case "update":
+		s.handleUpdate(w, r, user, rest)
 	default:
 		writeError(w, http.StatusNotFound, "接口不存在")
 	}

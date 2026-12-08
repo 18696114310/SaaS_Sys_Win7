@@ -18,10 +18,12 @@ import (
 	"saas_sys_win7/internal/config"
 	"saas_sys_win7/internal/logx"
 	"saas_sys_win7/internal/store"
+	"saas_sys_win7/internal/update"
 	"saas_sys_win7/internal/winservice"
 )
 
-const version = "0.1.0"
+// version 由构建时 -X main.version=... 注入，默认值为本机直接构建时使用。
+var version = "0.1.0"
 
 func main() {
 	args := os.Args[1:]
@@ -49,6 +51,19 @@ func main() {
 		case "status":
 			st, err := winservice.Status()
 			done(err, fmt.Sprintf("服务状态: %s", st))
+			return
+		case "-apply-update":
+			if len(args) < 5 {
+				done(fmt.Errorf("用法: -apply-update <临时exe> <目标exe> <监听地址> <数据目录>"), "")
+			}
+			cfg, e := config.Parse([]string{"-data-dir", args[4]}, version)
+			if e != nil {
+				done(e, "")
+			}
+			logger := logx.New(cfg.LogPath)
+			err := update.Apply(args[1], args[2], args[3], cfg, logger)
+			logger.Close()
+			done(err, "更新完成")
 			return
 		}
 	}

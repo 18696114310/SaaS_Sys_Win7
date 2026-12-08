@@ -103,6 +103,22 @@ func (s *Store) SetSetting(key, value string) error {
 	return err
 }
 
+// SetState 写入 system_state 键值。
+func (s *Store) SetState(key, value string) error {
+	_, err := s.db.Exec(`INSERT INTO system_state(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
+// GetState 读取 system_state 键值，不存在时返回空串。
+func (s *Store) GetState(key string) (string, error) {
+	var v string
+	err := s.db.QueryRow(`SELECT value FROM system_state WHERE key=?`, key).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
 // StartupCheck 检查上次退出标记与数据库完整性；不自动删除或重建业务数据。
 func (s *Store) StartupCheck() error {
 	var last string

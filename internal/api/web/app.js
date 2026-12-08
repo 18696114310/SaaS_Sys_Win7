@@ -454,6 +454,10 @@ function renderSettings() {
     '<div class="form-row"><label>原密码</label><input type="password" name="old_password"></div>' +
     '<div class="form-row"><label>新密码</label><input type="password" name="new_password"></div>' +
     '<div class="form-actions"><button type="submit">修改</button></div></form><div id="formMsg" class="msg"></div></div>' +
+    '<div class="panel"><h2>版本更新</h2><div id="updateInfo">加载中…</div>' +
+    '<div id="updateStatus" class="msg"></div>' +
+    '<div class="form-actions"><button type="button" onclick="checkUpdate()">检查更新</button>' +
+    '<button type="button" onclick="applyUpdate()">立即更新</button></div></div>' +
     '<div class="panel"><h2>系统信息</h2><div id="sysInfo">加载中…</div></div>';
   byId('pwdForm').onsubmit = function () {
     var data = { old_password: this.elements.old_password.value, new_password: this.elements.new_password.value };
@@ -466,6 +470,64 @@ function renderSettings() {
       '<p>数据库：' + esc(res.database) + '</p><p>完整性：' + esc(res.integrity) + '</p>' +
       '<p>营业日切换：' + esc(res.business_day_cutoff) + ' 点</p>';
   }, function (msg) { byId('sysInfo').innerHTML = '<span class="bad">' + esc(msg) + '</span>'; });
+  api('/api/update/status', 'GET', null, function (res) {
+    var box = byId('updateStatus');
+    if (box) { box.innerHTML = '当前升级状态：' + esc(res.state || '无') + (res.version ? '（目标 ' + esc(res.version) + '）' : ''); }
+  }, function () {});
+}
+
+var latestInfo = null;
+
+function checkUpdate() {
+  byId('updateInfo').innerHTML = '正在检查…';
+  api('/api/update/check', 'GET', null, function (res) {
+    latestInfo = res;
+    var text = '当前版本：' + esc(res.current_version) + '<br>最新版本：' + esc(res.latest_version);
+    if (res.has_update) {
+      text += '<br>更新说明：' + esc(res.notes || '无') + '<br>发布时间：' + esc(res.published_at || '');
+    } else {
+      text += '<br>已是最新版本。';
+    }
+    byId('updateInfo').innerHTML = text;
+  }, function (msg) {
+    byId('updateInfo').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
+  });
+}
+
+function applyUpdate() {
+  if (!latestInfo || !latestInfo.has_update) {
+    byId('updateInfo').innerHTML = '<span class="bad">请先检查更新，确认有新版本后再更新</span>';
+    return;
+  }
+  api('/api/update/apply', 'POST', {}, function (res) {
+    byId('updateInfo').innerHTML = '更新已开始（目标版本 ' + esc(res.version) + '），正在等待服务重启…';
+    var count = 0;
+    var timer = setInterval(function () {
+      api('/api/update/status', 'GET', null, function (st) {
+        if (st.state === 'done') {
+          clearInterval(timer);
+          byId('updateInfo').innerHTML = '<span class="ok">更新完成，请刷新页面后继续使用</span>';
+        } else if (st.state && st.state.indexOf('failed') === 0) {
+          clearInterval(timer);
+          byId('updateInfo').innerHTML = '<span class="bad">更新失败：' + esc(st.state.substring(7)) + '</span>';
+        } else {
+          count++;
+          if (count > 90) {
+            clearInterval(timer);
+            byId('updateInfo').innerHTML = '<span class="bad">更新超时，请查看 saas.log</span>';
+          }
+        }
+      }, function () {
+        count++;
+        if (count > 90) {
+          clearInterval(timer);
+          byId('updateInfo').innerHTML = '<span class="bad">更新超时，请查看 saas.log</span>';
+        }
+      });
+    }, 2000);
+  }, function (msg) {
+    byId('updateInfo').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
+  });
 }
 
 function init() {
