@@ -26,12 +26,12 @@ set /p TOKEN=请粘贴只读 token（直接回车表示不修改）:
 if not "%TOKEN%"=="" (
   >"%DATA%\update-token.txt" echo(%TOKEN%
   echo [OK] 已写入 update-token.txt
-  icacls "%DATA%\update-token.txt" /inheritance:r /grant:r "*S-1-5-18:(R)" /grant:r "*S-1-5-32-544:(R)" >nul 2>&1
+  icacls "%DATA%\update-token.txt" /inheritance:r /grant:r "*S-1-5-18:(R)" /grant:r "*S-1-5-32-544:(R)" /grant:r "*S-1-5-32-545:(R)" >nul 2>&1
   if errorlevel 1 (
     echo [WARN] 权限收紧失败，请手动执行：
-    echo   icacls "%DATA%\update-token.txt" /inheritance:r /grant:r "*S-1-5-18:(R)" /grant:r "*S-1-5-32-544:(R)"
+    echo   icacls "%DATA%\update-token.txt" /inheritance:r /grant:r "*S-1-5-18:(R)" /grant:r "*S-1-5-32-544:(R)" /grant:r "*S-1-5-32-545:(R)"
   ) else (
-    echo [OK] 已收紧文件权限（仅 SYSTEM 和 Administrators 可读）
+    echo [OK] 已收紧文件权限（SYSTEM、Administrators、Users 可读）
   )
 )
 
