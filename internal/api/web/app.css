@@ -23,20 +23,20 @@ a:hover { text-decoration: underline; }
 .login-hint { margin-top: 14px; font-size: 11px; color: #9ca3af; line-height: 1.7; }
 
 /* ---------- 左侧菜单 ---------- */
-.sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 208px; background: #001529; overflow: auto; z-index: 20; }
+.sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 208px; background: #001529; overflow: hidden; z-index: 20; }
 .logo { height: 60px; line-height: 60px; padding: 0 16px; border-bottom: 1px solid rgba(255, 255, 255, .08); }
 .logo .mark { display: inline-block; width: 30px; height: 30px; line-height: 30px; text-align: center; border-radius: 7px; background: #1677ff; color: #fff; font-size: 14px; font-weight: 700; vertical-align: middle; }
 .logo .txt { display: inline-block; vertical-align: middle; margin-left: 9px; }
 .logo .t1 { font-size: 14px; font-weight: 700; color: #fff; letter-spacing: .5px; }
 .logo .t2 { font-size: 10px; color: #6b7a8d; }
-.shop-box { margin: 11px 12px 4px; padding: 8px 10px; background: rgba(255, 255, 255, .07); border-radius: 5px; font-size: 11px; color: #9fb0c4; line-height: 1.7; }
-.shop-box b { color: #fff; font-weight: 600; }
-.menu-group { padding: 13px 16px 5px; font-size: 11px; color: #55677c; letter-spacing: 1px; }
-#nav { padding-bottom: 62px; }
-.menu-item { display: block; height: 38px; line-height: 38px; padding: 0 16px; color: #bfc8d4; font-size: 13px; cursor: pointer; border-left: 3px solid transparent; }
+.menu-group { padding: 9px 16px 4px; font-size: 11px; color: #55677c; letter-spacing: 1px; }
+/* 菜单独立滚动：顶部 60 是 logo，底部 40 是页脚，其余全给菜单。
+   这样菜单再多也只在中间滚动，不会被页脚盖住最后几项。 */
+#nav { position: absolute; left: 0; right: 0; top: 60px; bottom: 40px; overflow-y: auto; overflow-x: hidden; }
+.menu-item { display: block; height: 36px; line-height: 36px; padding: 0 16px; color: #bfc8d4; font-size: 13px; cursor: pointer; border-left: 3px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu-item:hover { background: rgba(255, 255, 255, .06); color: #fff; text-decoration: none; }
 .menu-item.active { background: #1677ff; color: #fff; font-weight: 600; border-left-color: #7cc0ff; }
-.sidebar-foot { position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 16px 12px; border-top: 1px solid rgba(255, 255, 255, .08); background: #001529; font-size: 11px; color: #5d6b7c; line-height: 1.7; }
+.sidebar-foot { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; line-height: 40px; padding: 0 16px; border-top: 1px solid rgba(255, 255, 255, .08); background: #001529; font-size: 11px; color: #5d6b7c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- 右侧主区 ---------- */
 .main { margin-left: 208px; min-height: 100%; }

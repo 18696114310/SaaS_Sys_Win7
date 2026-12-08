@@ -48,6 +48,20 @@ function toRFC3339(str) {
 /* 从 RFC3339 取 HH:MM。 */
 function hhmm(rfc) { var s = String(rfc || ''); return s.length >= 16 ? s.substring(11, 16) : ''; }
 function dateOf(rfc) { var s = String(rfc || ''); return s.length >= 10 ? s.substring(0, 10) : ''; }
+/* 界面上统一的时间格式：2026-12-08 14:30。不再把 RFC3339 原样丢给用户看。 */
+function fmtDateTime(rfc) {
+  var s = String(rfc || '');
+  if (s.length < 16) { return s; }
+  return dateOf(s) + ' ' + hhmm(s);
+}
+/* 带 Z 的 UTC 时间（如发布清单里的 published_at）转成本地时间显示。 */
+function fmtISO(iso) {
+  var s = String(iso || '');
+  if (s === '') { return ''; }
+  var d = new Date(s);
+  if (isNaN(d.getTime())) { return s; }
+  return ymd(d) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+}
 
 /* 元字符串 → 分；非法返回 null。 */
 function parseCents(str) {
@@ -208,9 +222,9 @@ function loadStatus() {
   api('/api/status', 'GET', null, function (res) {
     byId('version').innerHTML = 'v' + esc(res.version || '');
     state.cutoff = Number(res.business_day_cutoff || 0);
-    byId('shopName').innerHTML = esc(res.shop_id || '未配置');
+    byId('shopName').innerHTML = esc(res.shop_name || res.shop_id || '未配置');
     byId('bizDay').innerHTML = esc(bizDay());
-    byId('footInfo').innerHTML = '版本 v' + esc(res.version || '') + '<br>数据：' + esc(String(res.database || '').split('\\').pop() || '本地');
+    byId('footInfo').innerHTML = 'v' + esc(res.version || '') + ' · ' + esc(String(res.database || '').split('\\').pop() || '本地数据');
     var banner = byId('banner');
     if (res.degraded) {
       banner.style.display = 'block';
@@ -408,7 +422,7 @@ function loadDashOrders() {
       ['order_no', '单号'], ['member_name', '会员', null, function (v) { return esc(v || '散客'); }],
       ['total_cents', '应收', 'money'], ['paid_cents', '已收', 'money'],
       ['status', '状态', null, function (v) { return statusTag(v); }],
-      ['created_at', '时间', null, function (v) { return esc(hhmm(v)); }]
+      ['created_at', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
     ], function (row) { return '<a class="link-op" onclick="orderDetail(' + row.id + ')">详情</a>'; });
   }, function (msg) {
     byId('dashOrders').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
@@ -1268,7 +1282,7 @@ function renderOrders() {
       ['total_cents', '应收', 'money'],
       ['paid_cents', '已收', 'money'],
       ['status', '状态', null, function (v) { return statusTag(v); }],
-      ['created_at', '时间', null, function (v) { return esc(dateOf(v) + ' ' + hhmm(v)); }]
+      ['created_at', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
     ], function (row) { return '<a class="link-op" onclick="orderDetail(' + row.id + ')">详情</a>'; });
   }, function (msg) {
     byId('orderList').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
@@ -1282,7 +1296,7 @@ function orderDetail(id) {
       '<div class="kv"><span>会员</span><b>' + esc(o.member_name || '散客') + '</b></div>' +
       '<div class="kv"><span>状态</span><b>' + statusTag(o.status) + '</b></div>' +
       '<div class="kv"><span>应收 / 已收</span><b>' + fmtMoney(o.total_cents) + ' / ' + fmtMoney(o.paid_cents) + '</b></div>' +
-      '<div class="kv"><span>时间</span><b>' + esc(o.created_at) + '</b></div>' +
+      '<div class="kv"><span>时间</span><b>' + esc(fmtDateTime(o.created_at)) + '</b></div>' +
       '<h3 style="font-size:13px;margin:14px 0 6px">项目明细</h3>' +
       tableHtml(res.items || [], [
         ['name_snapshot', '项目'], ['unit_price_cents', '单价', 'money'],
@@ -1292,11 +1306,11 @@ function orderDetail(id) {
       tableHtml(res.payments || [], [
         ['id', 'ID', 'num'], ['amount_cents', '金额', 'money'],
         ['method', '方式', null, function (v) { return esc(methodName(v)); }],
-        ['created_at', '时间', null, function (v) { return esc(hhmm(v)); }]
+        ['created_at', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
       ]) +
       '<h3 style="font-size:13px;margin:14px 0 6px">退款记录</h3>' +
       tableHtml(res.refunds || [], [
-        ['amount_cents', '金额', 'money'], ['reason', '原因'], ['created_at', '时间', null, function (v) { return esc(hhmm(v)); }]
+        ['amount_cents', '金额', 'money'], ['reason', '原因'], ['created_at', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
       ]);
     openModal('订单详情', body);
   }, function (msg) { toast(msg, true); });
@@ -1323,7 +1337,7 @@ function renderPayments() {
       ['amount_cents', '金额', 'money'],
       ['method', '方式', null, function (v) { return esc(methodName(v)); }],
       ['reference', '凭据', null, function (v) { return esc(v || '-'); }],
-      ['created_at', '时间', null, function (v) { return esc(dateOf(v) + ' ' + hhmm(v)); }]
+      ['created_at', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
     ]);
   }, function (msg) {
     byId('payList').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
@@ -1371,7 +1385,7 @@ function renderRefunds() {
       ['id', 'ID', 'num'], ['order_no', '订单号'],
       ['amount_cents', '金额', 'money'], ['reason', '原因'],
       ['status', '状态', null, function (v) { return statusTag(v === 'completed' ? 'done' : v); }],
-      ['created_at', '时间', null, function (v) { return esc(dateOf(v) + ' ' + hhmm(v)); }]
+      ['created_at', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
     ]);
   }, function (msg) {
     byId('refundList').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
@@ -1408,11 +1422,23 @@ function saveRefund() {
 /* ==================== 经营报表 ==================== */
 
 function renderReports() {
+  var end = todayStr(), start = addDays(end, -6);
+  var inputStyle = 'height:34px;line-height:32px;padding:0 10px;border:1px solid #d1d5db;border-radius:6px;width:118px;font-size:13px';
   var html = '<div class="page-head"><span class="page-title">经营报表</span>' +
-    '<span class="page-desc">按营业日统计，营业日切换点见「设置」</span>' +
-    '<div class="actions"><input type="text" id="reportDate" value="' + esc(todayStr()) + '" style="height:34px;line-height:32px;padding:0 10px;border:1px solid #d1d5db;border-radius:6px;width:130px;font-size:13px">' +
-    '<button type="button" class="btn" onclick="loadReport()">查询</button></div></div>';
+    '<span class="page-desc">按营业日查询历史收益，营业日切换点见「设置」</span>' +
+    '<div class="actions">' +
+    '<input type="text" id="reportStart" placeholder="开始 2026-12-01" value="' + esc(start) + '" style="' + inputStyle + '">' +
+    '<span style="color:#9ca3af;font-size:12px;margin:0 6px">至</span>' +
+    '<input type="text" id="reportEnd" placeholder="结束 2026-12-08" value="' + esc(end) + '" style="' + inputStyle + '">' +
+    '<button type="button" class="btn btn-primary" onclick="loadReport()">查询</button>' +
+    '<button type="button" class="btn" onclick="reportQuick(7)">近 7 天</button>' +
+    '<button type="button" class="btn" onclick="reportQuick(30)">近 30 天</button>' +
+    '<button type="button" class="btn" onclick="reportQuick(0)">本月</button>' +
+    '</div></div>';
   html += '<div class="cards" id="reportKpi"></div>' +
+    '<div class="panel"><div class="panel-head"><span class="panel-title">每日收益</span>' +
+    '<span class="hint">按营业日汇总，点击行可查看当日明细</span></div>' +
+    '<div class="panel-body tight" id="reportDaily">加载中…</div></div>' +
     '<div class="grid2"><div class="col wide"><div class="panel"><div class="panel-head"><span class="panel-title">项目销量</span></div>' +
     '<div class="panel-body tight" id="itemStats">加载中…</div></div></div>' +
     '<div class="col narrow"><div class="panel"><div class="panel-head"><span class="panel-title">员工业绩</span></div>' +
@@ -1421,23 +1447,47 @@ function renderReports() {
   loadReport();
 }
 
+/* days=0 表示本月 1 号至今 */
+function reportQuick(days) {
+  var end = todayStr();
+  var start = days === 0 ? end.substring(0, 8) + '01' : addDays(end, -(days - 1));
+  byId('reportStart').value = start;
+  byId('reportEnd').value = end;
+  loadReport();
+}
+
 function loadReport() {
-  var d = byId('reportDate') ? byId('reportDate').value : todayStr();
-  api('/api/reports/daily?date=' + encodeURIComponent(d), 'GET', null, function (res) {
+  var s = trim(byId('reportStart') ? byId('reportStart').value : '');
+  var e = trim(byId('reportEnd') ? byId('reportEnd').value : '');
+  var re = /^\d{4}-\d{1,2}-\d{1,2}$/;
+  if (!re.test(s) || !re.test(e)) {
+    byId('reportDaily').innerHTML = '<div class="empty">日期格式应为 2026-12-08</div>';
+    return;
+  }
+  byId('reportDaily').innerHTML = '加载中…';
+  api('/api/reports/range?start=' + encodeURIComponent(s) + '&end=' + encodeURIComponent(e), 'GET', null, function (res) {
     var avg = res.order_count > 0 ? Math.round(res.paid_cents / res.order_count) : 0;
-    byId('reportKpi').innerHTML = kpiCard('当日收款', fmtMoney(res.paid_cents), '') +
-      kpiCard('当日退款', fmtMoney(res.refund_cents), '') +
+    byId('reportKpi').innerHTML = kpiCard('区间收款', fmtMoney(res.paid_cents), res.range_start + ' 至 ' + res.range_end) +
+      kpiCard('区间退款', fmtMoney(res.refund_cents), '') +
       kpiCard('净收入', fmtMoney(res.net_cents), '') +
       kpiCard('订单数', esc(fmtNumber(res.order_count)), '客单价 ' + fmtMoney(avg));
+    byId('reportDaily').innerHTML = tableHtml(res.daily || [], [
+      ['date', '营业日', null, function (v) { return esc(prettyDate(v)); }],
+      ['order_count', '单数', 'num'],
+      ['paid_cents', '收款', 'money'],
+      ['refund_cents', '退款', 'money'],
+      ['net_cents', '净收入', 'money', function (v) { return '<b>' + fmtMoney(v) + '</b>'; }]
+    ], null, '区间内没有记录');
     byId('itemStats').innerHTML = tableHtml(res.item_stats || [], [
       ['name', '项目'], ['qty', '数量', 'num'], ['amount_cents', '金额', 'money']
-    ]);
+    ], null, '区间内没有销量');
     byId('staffStats').innerHTML = tableHtml(res.staff_stats || [], [
       ['staff_name', '员工', null, function (v) { return esc(v || '未关联'); }],
       ['order_count', '单数', 'num'], ['amount_cents', '金额', 'money']
-    ]);
+    ], null, '区间内没有业绩');
   }, function (msg) {
-    byId('itemStats').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
+    byId('reportDaily').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
+    byId('itemStats').innerHTML = '';
     byId('staffStats').innerHTML = '';
     byId('reportKpi').innerHTML = '';
   });
@@ -1464,7 +1514,7 @@ function loadBackups() {
       ['name', '文件'],
       ['size', '大小', 'num', function (v) { return esc((Number(v || 0) / 1024).toFixed(0)) + ' KB'; }],
       ['verified', '完整性', null, function (v) { return Number(v) ? '<span class="tag tag-green">已校验</span>' : '<span class="tag tag-orange">未校验</span>'; }],
-      ['mod_time', '时间']
+      ['mod_time', '时间', null, function (v) { return esc(fmtDateTime(v)); }]
     ], null, '还没有备份文件');
   }, function (msg) {
     byId('backupList').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
@@ -1502,6 +1552,15 @@ function renderSettings() {
   var html = '<div class="page-head"><span class="page-title">设置</span>' +
     '<span class="page-desc">账号、版本与系统信息</span></div>';
   html += '<div class="grid2"><div class="col wide">' +
+    '<div class="panel"><div class="panel-head"><span class="panel-title">门店信息</span>' +
+    '<span class="hint">显示在顶部信息栏，可随时修改</span></div>' +
+    '<div class="panel-body">' +
+    '<div class="f-row"><label>门店名称</label><input type="text" id="shopNameInput" placeholder="例如：楚能美发 建设路店"></div>' +
+    '<div class="f-row"><label>门店标识</label><input type="text" id="shopIdInput" placeholder="例如：SHOP-A"></div>' +
+    '<div class="f-row"><label>门店地址</label><input type="text" id="shopAddrInput" placeholder="选填"></div>' +
+    '<div class="f-row"><label>联系电话</label><input type="text" id="shopPhoneInput" placeholder="选填"></div>' +
+    '<button type="button" class="btn btn-primary" onclick="saveShop()">保存门店信息</button>' +
+    '<div id="shopMsg" class="msg"></div></div></div>' +
     '<div class="panel"><div class="panel-head"><span class="panel-title">修改密码</span></div>' +
     '<div class="panel-body"><div class="f-row"><label>原密码</label><input type="password" id="pwdOld"></div>' +
     '<div class="f-row"><label>新密码</label><input type="password" id="pwdNew"></div>' +
@@ -1518,9 +1577,17 @@ function renderSettings() {
     '</div></div>';
   byId('content').innerHTML = html;
 
+  api('/api/shop', 'GET', null, function (res) {
+    if (!byId('shopNameInput')) { return; }
+    byId('shopNameInput').value = res.shop_name || '';
+    byId('shopIdInput').value = res.shop_id || '';
+    byId('shopAddrInput').value = res.address || '';
+    byId('shopPhoneInput').value = res.phone || '';
+  }, function () {});
+
   api('/api/status', 'GET', null, function (res) {
     var info = '<div class="kv"><span>版本</span><b>' + esc(res.version) + '</b></div>' +
-      '<div class="kv"><span>门店标识</span><b>' + esc(res.shop_id || '未配置') + '</b></div>' +
+      '<div class="kv"><span>门店</span><b>' + esc((res.shop_name || '未命名') + (res.shop_id ? '（' + res.shop_id + '）' : '')) + '</b></div>' +
       '<div class="kv"><span>监听地址</span><b>' + esc(res.address) + '</b></div>' +
       '<div class="kv"><span>营业日切换</span><b>' + esc(res.business_day_cutoff) + ' 点</b></div>' +
       '<div class="kv"><span>数据库完整性</span><b>' + esc(res.integrity) + '</b></div>' +
@@ -1548,13 +1615,33 @@ function changePwd() {
   }, function (msg) { byId('pwdMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>'; });
 }
 
+function saveShop() {
+  var name = trim(byId('shopNameInput').value);
+  if (name === '') {
+    byId('shopMsg').innerHTML = '<span class="bad">门店名称不能为空</span>';
+    return;
+  }
+  api('/api/shop', 'POST', {
+    shop_name: name,
+    shop_id: trim(byId('shopIdInput').value),
+    address: trim(byId('shopAddrInput').value),
+    phone: trim(byId('shopPhoneInput').value)
+  }, function () {
+    byId('shopMsg').innerHTML = '<span class="ok">已保存</span>';
+    toast('门店信息已更新');
+    loadStatus();
+  }, function (msg) {
+    byId('shopMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
+  });
+}
+
 function checkUpdate() {
   byId('updateInfo').innerHTML = '正在检查…';
   api('/api/update/check', 'GET', null, function (res) {
     state.updateInfo = res;
     var text = '当前版本：' + esc(res.current_version) + '<br>最新版本：' + esc(res.latest_version);
     if (res.has_update) {
-      text += '<br>更新时间：' + esc(res.published_at || '') + '<br>更新说明：' + esc(res.notes || '无');
+      text += '<br>更新时间：' + esc(fmtISO(res.published_at)) + '<br>更新说明：' + esc(res.notes || '无');
     } else {
       text += '<br>已是最新版本。';
     }
