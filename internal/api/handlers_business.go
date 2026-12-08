@@ -1,0 +1,566 @@
+package api
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"saas_sys_win7/internal/store"
+)
+
+// handleAppointments 预约：服务端再次检查时间冲突与幂等。
+func (s *Server) handleAppointments(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	if r.Method == http.MethodGet {
+		if !s.require(w, u, "appointment.read") {
+			return
+		}
+		date := r.URL.Query().Get("date")
+		if date != "" {
+			start, end := s.dayRange(date)
+			s.listOrError(w, `SELECT a.id,a.member_id,m.name AS member_name,a.staff_id,st.name AS staff_name,
+				a.service_item_id,si.name AS service_name,a.start_at,a.end_at,a.status,a.notes
+				FROM appointments a
+				LEFT JOIN members m ON m.id=a.member_id
+				LEFT JOIN staff st ON st.id=a.staff_id
+				LEFT JOIN service_items si ON si.id=a.service_item_id
+				WHERE a.start_at>=? AND a.start_at<? ORDER BY a.start_at`, start, end)
+			return
+		}
+		s.listOrError(w, `SELECT a.id,a.member_id,m.name AS member_name,a.staff_id,st.name AS staff_name,
+			a.service_item_id,si.name AS service_name,a.start_at,a.end_at,a.status,a.notes
+			FROM appointments a
+			LEFT JOIN members m ON m.id=a.member_id
+			LEFT JOIN staff st ON st.id=a.staff_id
+			LEFT JOIN service_items si ON si.id=a.service_item_id
+			ORDER BY a.start_at DESC LIMIT 200`)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "仅支持 GET/POST")
+		return
+	}
+	if len(rest) > 0 {
+		s.appointmentAction(w, r, u, rest)
+		return
+	}
+	if !s.require(w, u, "appointment.write") {
+		return
+	}
+	var m map[string]interface{}
+	if !readJSON(w, r, &m) {
+		return
+	}
+	staffID := getInt64(m, "staff_id")
+	itemID := getInt64(m, "service_item_id")
+	startStr := getString(m, "start_at")
+	if staffID <= 0 || itemID <= 0 || startStr == "" {
+		writeError(w, http.StatusBadRequest, "员工、服务项目和开始时间必填")
+		return
+	}
+	start, err := time.Parse(time.RFC3339, startStr)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "开始时间需为 RFC3339 格式，例如 2026-12-08T10:00:00+08:00")
+		return
+	}
+	var duration int
+	if err := s.store.DB().QueryRow(`SELECT duration_min FROM service_items WHERE id=? AND active=1`, itemID).Scan(&duration); err != nil {
+		writeError(w, http.StatusBadRequest, "服务项目不存在或已停用")
+		return
+	}
+	if duration <= 0 {
+		duration = 30
+	}
+	end := start.Add(time.Duration(duration) * time.Minute)
+	idem := getString(m, "idempotency_key")
+	if idem == "" {
+		idem, _ = randomKey("appt")
+	}
+	endStr := end.Format(time.RFC3339)
+	var conflictID int64
+	err = s.store.DB().QueryRow(`SELECT id FROM appointments
+		WHERE staff_id=? AND status IN ('booked','checked_in','in_service')
+		AND start_at<? AND end_at>? LIMIT 1`, staffID, endStr, start.Format(time.RFC3339)).Scan(&conflictID)
+	if err == nil {
+		writeError(w, http.StatusConflict, fmt.Sprintf("该员工在所选时段已有预约（预约号 %d）", conflictID))
+		return
+	}
+	if err != sql.ErrNoRows {
+		writeError(w, http.StatusInternalServerError, "冲突检查失败: "+err.Error())
+		return
+	}
+	id, ok := s.execOrError(w, `INSERT INTO appointments(member_id,staff_id,service_item_id,start_at,end_at,status,notes,idempotency_key,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`, nullableID(getInt64(m, "member_id")), staffID, itemID,
+		start.Format(time.RFC3339), endStr, "booked", getString(m, "notes"), idem, store.Now(), store.Now())
+	if ok {
+		s.audit(u, "create", "appointment", id, idem)
+		writeOK(w, map[string]interface{}{"id": id, "end_at": endStr})
+	}
+}
+
+func (s *Server) appointmentAction(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	id, okID := parseID(rest)
+	if !okID {
+		invalidID(w)
+		return
+	}
+	if !s.require(w, u, "appointment.write") {
+		return
+	}
+	var body map[string]interface{}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	action := getString(body, "action")
+	switch action {
+	case "checkin", "cancel", "complete":
+	default:
+		writeError(w, http.StatusBadRequest, "action 只能是 checkin/cancel/complete")
+		return
+	}
+	status := map[string]string{"checkin": "checked_in", "cancel": "cancelled", "complete": "completed"}[action]
+	if _, err := s.store.DB().Exec(`UPDATE appointments SET status=?,updated_at=? WHERE id=?`, status, store.Now(), id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var serviceOrderID int64
+	if action == "complete" {
+		var appointmentID, staffID, memberID int64
+		if err := s.store.DB().QueryRow(`SELECT id,staff_id,COALESCE(member_id,0) FROM appointments WHERE id=?`, id).Scan(&appointmentID, &staffID, &memberID); err == nil {
+			var exists int64
+			err = s.store.DB().QueryRow(`SELECT id FROM service_orders WHERE appointment_id=?`, id).Scan(&exists)
+			if err == sql.ErrNoRows {
+				res, e := s.store.DB().Exec(`INSERT INTO service_orders(appointment_id,staff_id,member_id,status,notes,created_at) VALUES(?,?,?,?,?,?)`,
+					id, staffID, nullableID(memberID), "completed", "预约完成后自动生成", store.Now())
+				if e == nil {
+					serviceOrderID, _ = res.LastInsertId()
+				} else {
+					s.logError("从预约生成服务单失败: %v", e)
+				}
+			}
+		}
+	}
+	s.audit(u, action, "appointment", id, "")
+	writeOK(w, map[string]interface{}{"service_order_id": serviceOrderID})
+}
+
+// handleServiceOrders 服务单：由预约生成或手工创建，可开始/完成。
+func (s *Server) handleServiceOrders(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	if r.Method == http.MethodGet {
+		if !s.require(w, u, "service_order.read") {
+			return
+		}
+		s.listOrError(w, `SELECT so.id,so.appointment_id,so.staff_id,st.name AS staff_name,so.member_id,
+			so.status,so.notes,so.started_at,so.completed_at,so.created_at
+			FROM service_orders so LEFT JOIN staff st ON st.id=so.staff_id ORDER BY so.id DESC LIMIT 200`)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "仅支持 GET/POST")
+		return
+	}
+	if !s.require(w, u, "service_order.write") {
+		return
+	}
+	if len(rest) > 0 {
+		id, okID := parseID(rest)
+		if !okID {
+			invalidID(w)
+			return
+		}
+		var body map[string]interface{}
+		if !readJSON(w, r, &body) {
+			return
+		}
+		action := getString(body, "action")
+		now := store.Now()
+		switch action {
+		case "start":
+			if _, err := s.store.DB().Exec(`UPDATE service_orders SET status='in_service',started_at=COALESCE(started_at,?),updated_at=? WHERE id=?`, now, now, id); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		case "complete":
+			if _, err := s.store.DB().Exec(`UPDATE service_orders SET status='completed',completed_at=?,updated_at=? WHERE id=?`, now, now, id); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		default:
+			writeError(w, http.StatusBadRequest, "action 只能是 start/complete")
+			return
+		}
+		s.audit(u, action, "service_order", id, "")
+		writeOK(w, nil)
+		return
+	}
+	var body map[string]interface{}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	appointmentID := getInt64(body, "appointment_id")
+	var staffID, memberID int64
+	if appointmentID <= 0 {
+		writeError(w, http.StatusBadRequest, "appointment_id 必填")
+		return
+	}
+	err := s.store.DB().QueryRow(`SELECT staff_id,COALESCE(member_id,0) FROM appointments WHERE id=?`, appointmentID).Scan(&staffID, &memberID)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "预约不存在")
+		return
+	}
+	var exists int64
+	if err := s.store.DB().QueryRow(`SELECT id FROM service_orders WHERE appointment_id=?`, appointmentID).Scan(&exists); err == nil {
+		writeOK(w, map[string]interface{}{"id": exists, "already_exists": true})
+		return
+	}
+	id, ok := s.execOrError(w, `INSERT INTO service_orders(appointment_id,staff_id,member_id,status,notes,created_at) VALUES(?,?,?,?,?,?)`,
+		appointmentID, staffID, nullableID(memberID), "pending", getString(body, "notes"), store.Now())
+	if ok {
+		s.audit(u, "create", "service_order", id, "")
+		writeOK(w, map[string]interface{}{"id": id})
+	}
+}
+
+// handleOrders 订单：金额全部由服务端按服务项目现价和会员折扣计算，前端提交金额不采信。
+func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	if r.Method == http.MethodGet {
+		if !s.require(w, u, "order.read") {
+			return
+		}
+		if len(rest) > 0 {
+			id, okID := parseID(rest)
+			if !okID {
+				invalidID(w)
+				return
+			}
+			list, err := queryMaps(s.store.DB(), `SELECT * FROM sales_orders WHERE id=?`, id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			items, _ := queryMaps(s.store.DB(), `SELECT * FROM sales_order_items WHERE order_id=?`, id)
+			payments, _ := queryMaps(s.store.DB(), `SELECT * FROM payments WHERE order_id=?`, id)
+			refunds, _ := queryMaps(s.store.DB(), `SELECT * FROM refunds WHERE order_id=?`, id)
+			if len(list) == 0 {
+				writeError(w, http.StatusNotFound, "订单不存在")
+				return
+			}
+			writeOK(w, map[string]interface{}{"order": list[0], "items": items, "payments": payments, "refunds": refunds})
+			return
+		}
+		s.listOrError(w, `SELECT o.id,o.order_no,o.member_id,m.name AS member_name,o.status,o.subtotal_cents,
+			o.discount_cents,o.total_cents,o.paid_cents,o.created_at,o.closed_at
+			FROM sales_orders o LEFT JOIN members m ON m.id=o.member_id ORDER BY o.id DESC LIMIT 200`)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "仅支持 GET/POST")
+		return
+	}
+	if !s.require(w, u, "order.write") {
+		return
+	}
+	var body map[string]interface{}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	rawItems, _ := body["items"].([]interface{})
+	if len(rawItems) == 0 {
+		writeError(w, http.StatusBadRequest, "订单至少需要一项服务项目")
+		return
+	}
+	memberID := getInt64(body, "member_id")
+	bp := int64(10000)
+	if memberID > 0 {
+		if err := s.store.DB().QueryRow(`SELECT t.discount_bp FROM members m JOIN member_tiers t ON t.id=m.tier_id WHERE m.id=? AND m.active=1`, memberID).Scan(&bp); err != nil {
+			writeError(w, http.StatusBadRequest, "会员不存在或已停用")
+			return
+		}
+	}
+	idem := getString(body, "idempotency_key")
+	if idem == "" {
+		idem, _ = randomKey("order")
+	}
+	var existingID int64
+	if err := s.store.DB().QueryRow(`SELECT id FROM sales_orders WHERE idempotency_key=?`, idem).Scan(&existingID); err == nil {
+		writeOK(w, map[string]interface{}{"id": existingID, "already_exists": true})
+		return
+	}
+	type line struct {
+		itemID int64
+		name   string
+		unit   int64
+		qty    int64
+		amount int64
+	}
+	lines := make([]line, 0, len(rawItems))
+	var subtotal, total int64
+	for _, raw := range rawItems {
+		mitem, ok := raw.(map[string]interface{})
+		if !ok {
+			writeError(w, http.StatusBadRequest, "订单项目格式错误")
+			return
+		}
+		itemID, qty := getInt64(mitem, "service_item_id"), getInt64(mitem, "qty")
+		if itemID <= 0 || qty <= 0 {
+			writeError(w, http.StatusBadRequest, "服务项目 ID 与数量必须大于 0")
+			return
+		}
+		var name string
+		var price int64
+		if err := s.store.DB().QueryRow(`SELECT name,price_cents FROM service_items WHERE id=? AND active=1`, itemID).Scan(&name, &price); err != nil {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf("服务项目 %d 不存在或已停用", itemID))
+			return
+		}
+		amount := price * qty * bp / 10000
+		lines = append(lines, line{itemID: itemID, name: name, unit: price, qty: qty, amount: amount})
+		subtotal += price * qty
+		total += amount
+	}
+	orderNo, _ := randomKey("")
+	var orderID int64
+	err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+		res, err := tx.Exec(`INSERT INTO sales_orders(order_no,member_id,service_order_id,status,subtotal_cents,discount_cents,total_cents,paid_cents,idempotency_key,created_by,created_at)
+			VALUES(?,?,?,?,?,?,?,0,?,?,?)`,
+			orderNo, nullableID(memberID), nullableID(getInt64(body, "service_order_id")), "open",
+			subtotal, subtotal-total, total, idem, u.ID, store.Now())
+		if err != nil {
+			return err
+		}
+		orderID, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		for _, ln := range lines {
+			if _, err := tx.Exec(`INSERT INTO sales_order_items(order_id,service_item_id,name_snapshot,unit_price_cents,qty,discount_bp,amount_cents) VALUES(?,?,?,?,?,?,?)`,
+				orderID, ln.itemID, ln.name, ln.unit, ln.qty, bp, ln.amount); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if isUniqueErr(err) && idem != "" {
+			_ = s.store.DB().QueryRow(`SELECT id FROM sales_orders WHERE idempotency_key=?`, idem).Scan(&orderID)
+			writeOK(w, map[string]interface{}{"id": orderID, "already_exists": true})
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "创建订单失败: "+err.Error())
+		return
+	}
+	s.audit(u, "create", "sales_order", orderID, fmt.Sprintf("total=%d discount_bp=%d", total, bp))
+	writeOK(w, map[string]interface{}{"id": orderID, "order_no": orderNo, "total_cents": total})
+}
+
+// handlePayments 线下收款登记：事务内更新支付和订单状态，重复幂等键不重复入账。
+func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	if r.Method == http.MethodGet {
+		if !s.require(w, u, "order.read") {
+			return
+		}
+		orderID := r.URL.Query().Get("order_id")
+		if orderID != "" {
+			s.listOrError(w, `SELECT * FROM payments WHERE order_id=? ORDER BY id`, orderID)
+			return
+		}
+		s.listOrError(w, `SELECT p.*,o.order_no FROM payments p JOIN sales_orders o ON o.id=p.order_id ORDER BY p.id DESC LIMIT 200`)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "仅支持 GET/POST")
+		return
+	}
+	if !s.require(w, u, "payment.write") {
+		return
+	}
+	var body map[string]interface{}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	orderID, amount := getInt64(body, "order_id"), getInt64(body, "amount_cents")
+	method := getString(body, "method")
+	if orderID <= 0 || amount <= 0 || method == "" {
+		writeError(w, http.StatusBadRequest, "订单、金额和收款方式必填")
+		return
+	}
+	idem := getString(body, "idempotency_key")
+	if idem == "" {
+		idem, _ = randomKey("pay")
+	}
+	var existingID int64
+	if err := s.store.DB().QueryRow(`SELECT id FROM payments WHERE idempotency_key=?`, idem).Scan(&existingID); err == nil {
+		writeOK(w, map[string]interface{}{"id": existingID, "already_exists": true})
+		return
+	}
+	var paymentID int64
+	err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+		var total, paid int64
+		var status string
+		if err := tx.QueryRow(`SELECT total_cents,paid_cents,status FROM sales_orders WHERE id=?`, orderID).Scan(&total, &paid, &status); err != nil {
+			return fmt.Errorf("订单不存在: %w", err)
+		}
+		if status == "cancelled" {
+			return fmt.Errorf("订单已作废，不能收款")
+		}
+		if paid+amount > total {
+			return fmt.Errorf("收款金额超过应收：已收 %d 分，本次 %d 分，应收 %d 分", paid, amount, total)
+		}
+		res, err := tx.Exec(`INSERT INTO payments(order_id,amount_cents,method,reference,idempotency_key,created_by,created_at) VALUES(?,?,?,?,?,?,?)`,
+			orderID, amount, method, getString(body, "reference"), idem, u.ID, store.Now())
+		if err != nil {
+			return err
+		}
+		paymentID, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		newPaid := paid + amount
+		newStatus := "partial"
+		if newPaid == total {
+			newStatus = "paid"
+		}
+		_, err = tx.Exec(`UPDATE sales_orders SET paid_cents=?,status=?,closed_at=CASE WHEN ?='paid' THEN ? ELSE closed_at END WHERE id=?`,
+			newPaid, newStatus, newStatus, store.Now(), orderID)
+		return err
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "收款登记失败: "+err.Error())
+		return
+	}
+	s.audit(u, "create", "payment", paymentID, fmt.Sprintf("order=%d amount=%d", orderID, amount))
+	writeOK(w, map[string]interface{}{"id": paymentID})
+}
+
+// handleRefunds 退款登记：关联原订单/支付，不删除原始记录。
+func (s *Server) handleRefunds(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	if r.Method == http.MethodGet {
+		if !s.require(w, u, "order.read") {
+			return
+		}
+		s.listOrError(w, `SELECT r.*,o.order_no FROM refunds r JOIN sales_orders o ON o.id=r.order_id ORDER BY r.id DESC LIMIT 200`)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, http.StatusMethodNotAllowed, "仅支持 GET/POST")
+		return
+	}
+	if !s.require(w, u, "system.write") {
+		return
+	}
+	var body map[string]interface{}
+	if !readJSON(w, r, &body) {
+		return
+	}
+	orderID, paymentID, amount := getInt64(body, "order_id"), getInt64(body, "payment_id"), getInt64(body, "amount_cents")
+	if orderID <= 0 || amount <= 0 {
+		writeError(w, http.StatusBadRequest, "订单和退款金额必填")
+		return
+	}
+	var refundID int64
+	err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+		var paid int64
+		if err := tx.QueryRow(`SELECT paid_cents FROM sales_orders WHERE id=?`, orderID).Scan(&paid); err != nil {
+			return fmt.Errorf("订单不存在: %w", err)
+		}
+		var refunded int64
+		if err := tx.QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM refunds WHERE order_id=? AND status='completed'`, orderID).Scan(&refunded); err != nil {
+			return err
+		}
+		if refunded+amount > paid {
+			return fmt.Errorf("退款金额超过已收金额：已退 %d 分，本次 %d 分，已收 %d 分", refunded, amount, paid)
+		}
+		res, err := tx.Exec(`INSERT INTO refunds(order_id,payment_id,amount_cents,reason,status,requested_by,approved_by,created_at,approved_at)
+			VALUES(?,?,?,?,?,?,?,?,?)`, orderID, nullableID(paymentID), amount, getString(body, "reason"), "completed", u.ID, u.ID, store.Now(), store.Now())
+		if err != nil {
+			return err
+		}
+		refundID, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		newPaid := paid - amount
+		status := "partial_refund"
+		if newPaid == 0 {
+			status = "refunded"
+		}
+		_, err = tx.Exec(`UPDATE sales_orders SET paid_cents=?,status=? WHERE id=?`, newPaid, status, orderID)
+		return err
+	})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "退款登记失败: "+err.Error())
+		return
+	}
+	s.audit(u, "refund", "sales_order", orderID, fmt.Sprintf("refund=%d amount=%d", refundID, amount))
+	writeOK(w, map[string]interface{}{"id": refundID})
+}
+
+// handleReports 经营报表：按营业日切换点统计收款、订单、项目销量和员工业绩。
+func (s *Server) handleReports(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "仅支持 GET")
+		return
+	}
+	if !s.require(w, u, "report.read") {
+		return
+	}
+	date := r.URL.Query().Get("date")
+	start, end := s.dayRange(date)
+	var paidCents, refundCents int64
+	var orderCount int64
+	_ = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE created_at>=? AND created_at<?`, start, end).Scan(&paidCents)
+	_ = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM refunds WHERE created_at>=? AND created_at<?`, start, end).Scan(&refundCents)
+	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM sales_orders WHERE created_at>=? AND created_at<?`, start, end).Scan(&orderCount)
+	itemStats, _ := queryMaps(s.store.DB(), `SELECT oi.name_snapshot AS name,SUM(oi.qty) AS qty,SUM(oi.amount_cents) AS amount_cents
+		FROM sales_order_items oi JOIN sales_orders o ON o.id=oi.order_id
+		WHERE o.created_at>=? AND o.created_at<? GROUP BY oi.name_snapshot ORDER BY amount_cents DESC`, start, end)
+	staffStats, _ := queryMaps(s.store.DB(), `SELECT st.name AS staff_name,COUNT(*) AS order_count,COALESCE(SUM(o.total_cents),0) AS amount_cents
+		FROM sales_orders o LEFT JOIN service_orders so ON so.id=o.service_order_id
+		LEFT JOIN staff st ON st.id=so.staff_id
+		WHERE o.created_at>=? AND o.created_at<? GROUP BY st.name ORDER BY amount_cents DESC`, start, end)
+	writeOK(w, map[string]interface{}{
+		"business_day": s.cfg.BusinessDay(time.Now()),
+		"range_start":  start,
+		"range_end":    end,
+		"paid_cents":   paidCents,
+		"refund_cents": refundCents,
+		"net_cents":    paidCents - refundCents,
+		"order_count":  orderCount,
+		"item_stats":   itemStats,
+		"staff_stats":  staffStats,
+	})
+}
+
+func (s *Server) dayRange(day string) (string, string) {
+	t, err := time.ParseInLocation("2006-01-02", day, time.Local)
+	if err != nil || day == "" {
+		t = time.Now()
+	}
+	start := time.Date(t.Year(), t.Month(), t.Day(), s.cfg.BusinessDayCutoff, 0, 0, 0, time.Local)
+	if t.Hour() < s.cfg.BusinessDayCutoff {
+		start = start.AddDate(0, 0, -1)
+	}
+	return start.Format(time.RFC3339), start.Add(24 * time.Hour).Format(time.RFC3339)
+}
+
+func nullableID(id int64) interface{} {
+	if id <= 0 {
+		return nil
+	}
+	return id
+}
+
+func randomKey(prefix string) (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	s := strings.ToUpper(hex.EncodeToString(b))
+	if prefix == "" {
+		return time.Now().Format("060102") + "-" + s, nil
+	}
+	return prefix + "-" + strconv.FormatInt(time.Now().UnixNano(), 36) + "-" + s, nil
+}

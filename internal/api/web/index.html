@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SaaS_Sys_Win7 门店管理系统</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="login" class="login-box">
+  <h1>门店管理系统</h1>
+  <p class="sub">Windows 7 本地版 / 局域网访问</p>
+  <form id="loginForm">
+    <label>用户名<br><input type="text" id="username" value="admin" autocomplete="off"></label>
+    <label>密码<br><input type="password" id="password" autocomplete="off"></label>
+    <button type="submit">登录</button>
+  </form>
+  <p class="hint">首次安装默认账号：admin / admin123，登录后请在“设置”中修改密码。</p>
+  <div id="loginMsg" class="msg"></div>
+</div>
+
+<div id="app" style="display:none">
+  <div class="header">
+    <div class="brand">SaaS_Sys_Win7 <span id="version"></span></div>
+    <div class="header-right">
+      <span id="who"></span>
+      <button type="button" id="btnLogout">退出</button>
+    </div>
+  </div>
+  <div class="layout">
+    <div class="nav" id="nav"></div>
+    <div class="main">
+      <div id="banner" class="banner"></div>
+      <div id="content"></div>
+    </div>
+  </div>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

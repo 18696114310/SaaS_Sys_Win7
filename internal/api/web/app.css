@@ -1,0 +1,43 @@
+/* 静态前端样式：不依赖任何前端框架，兼容 IE11 与旧版 Chrome。 */
+* { box-sizing: border-box; }
+body { margin:0; padding:0; font-family:"Microsoft YaHei", Tahoma, Arial, sans-serif; font-size:13px; color:#1f2937; background:#f4f6f8; }
+.login-box { width:360px; margin:80px auto; padding:28px; background:#fff; border:1px solid #d1d5db; box-shadow:0 2px 8px rgba(0,0,0,.08); }
+.login-box h1 { margin:0 0 4px; font-size:22px; }
+.login-box .sub { margin:0 0 20px; color:#6b7280; }
+.login-box label { display:block; margin-bottom:12px; }
+.login-box input { width:100%; padding:8px; border:1px solid #cbd5e1; font-size:14px; }
+.login-box button, .btn { padding:8px 14px; border:1px solid #2563eb; background:#2563eb; color:#fff; cursor:pointer; font-size:13px; }
+.login-box button:hover, .btn:hover { background:#1d4ed8; }
+.hint { color:#6b7280; font-size:12px; line-height:1.6; }
+.msg { margin-top:10px; color:#b91c1c; min-height:18px; }
+.header { height:48px; background:#1e3a5f; color:#fff; padding:0 16px; line-height:48px; }
+.brand { font-weight:bold; font-size:15px; display:inline-block; }
+.header-right { float:right; }
+.header-right span { margin-right:12px; }
+.header button { margin-left:8px; padding:4px 10px; }
+.layout { display:table; width:100%; }
+.nav { display:table-cell; width:160px; vertical-align:top; background:#e8edf3; padding:10px 0; min-height:600px; }
+.nav a { display:block; padding:9px 16px; color:#243244; text-decoration:none; cursor:pointer; }
+.nav a:hover { background:#d6e0ec; }
+.nav a.active { background:#1e3a5f; color:#fff; }
+.main { display:table-cell; vertical-align:top; padding:16px; }
+.banner { margin-bottom:12px; padding:10px 12px; background:#fff7ed; border:1px solid #fed7aa; color:#9a3412; display:none; }
+.panel { background:#fff; border:1px solid #d1d5db; padding:14px; margin-bottom:14px; }
+.panel h2 { margin:0 0 12px; font-size:16px; }
+.form-row { margin-bottom:10px; }
+.form-row label { display:inline-block; width:120px; text-align:right; margin-right:8px; }
+.form-row input, .form-row select { width:220px; padding:6px; border:1px solid #cbd5e1; }
+.form-actions { margin-left:128px; }
+table { border-collapse:collapse; width:100%; background:#fff; }
+th, td { border:1px solid #e5e7eb; padding:7px 9px; text-align:left; vertical-align:top; }
+th { background:#f3f4f6; white-space:nowrap; }
+tr:hover td { background:#f9fafb; }
+.card-row { overflow:auto; }
+.small { color:#6b7280; font-size:12px; }
+.ok { color:#15803d; }
+.bad { color:#b91c1c; }
+.right { text-align:right; }
+.actions a { margin-right:8px; cursor:pointer; color:#2563eb; }
+.empty { padding:18px; color:#6b7280; text-align:center; }
+.kpi { display:inline-block; width:180px; padding:12px; margin:0 10px 10px 0; background:#f8fafc; border:1px solid #e2e8f0; }
+.kpi .num { font-size:20px; font-weight:bold; }
