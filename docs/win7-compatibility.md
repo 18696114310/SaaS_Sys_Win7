@@ -30,6 +30,7 @@
 - 日志、HTML、JSON API 均为 UTF-8；页面声明 `<meta charset="utf-8">`；不依赖系统区域设置解析业务数据。
 - 监听默认 `0.0.0.0:8080`；启动日志会打印所有检测到的大于 0 的本机 IPv4 地址，供员工终端访问。
 - 防火墙脚本 `firewall-add.bat` 添加入站 TCP 8080 规则（private/domain）。域策略禁止时输出手工放行步骤。
+- 更新 token 文件 `update-token.txt` 位于数据目录，`config-update.bat` 会用 `icacls` 把权限收紧为仅 SYSTEM 与 Administrators 可读；`shop-id.txt` 只存门店标识，无敏感性。Win7 SP1 自带 `icacls` 与 TLS 1.2，但需确认系统根证书未过期，否则访问 GitHub API 会报 TLS 错误。
 
 ## 4. 服务安装与生命周期
 

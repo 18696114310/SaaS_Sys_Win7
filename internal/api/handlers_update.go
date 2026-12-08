@@ -24,7 +24,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, u *User, r
 		if !s.require(w, u, "system.read") {
 			return
 		}
-		m, err := update.Latest()
+		m, err := update.Latest(s.cfg.UpdateToken)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
@@ -35,6 +35,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, u *User, r
 			"has_update":      update.Compare(m.Version, s.cfg.Version) > 0,
 			"notes":           m.Notes,
 			"published_at":    m.PublishedAt,
+			"shop_id":         s.cfg.ShopID,
 		})
 	case "apply":
 		if r.Method != http.MethodPost {
@@ -44,7 +45,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, u *User, r
 		if !s.require(w, u, "system.write") {
 			return
 		}
-		m, err := update.Latest()
+		m, err := update.Latest(s.cfg.UpdateToken)
 		if err != nil {
 			writeError(w, http.StatusBadGateway, err.Error())
 			return
@@ -58,7 +59,7 @@ func (s *Server) handleUpdate(w http.ResponseWriter, r *http.Request, u *User, r
 			writeError(w, http.StatusInternalServerError, "升级前备份失败，未开始更新: "+err.Error())
 			return
 		}
-		tmp, err := update.Download(m, s.cfg.DataDir)
+		tmp, err := update.Download(m, s.cfg.DataDir, s.cfg.UpdateToken)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return

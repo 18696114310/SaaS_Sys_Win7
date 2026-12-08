@@ -57,6 +57,23 @@ go build -trimpath -ldflags "-s -w" -o dist\saas-sys-win7.exe .\cmd\saas-sys-win
 
 生成单安装包：安装 NSIS 3.x 后编译 `installer/nsis/SaaS_Sys_Win7.nsi`，输出 `dist/SaaS_Sys_Win7-0.1.0-setup.exe`。
 
+### 3.1 版本更新配置（私有仓库）
+
+仓库为私有，客户机需要一份只读 token 才能“检查更新”。所有门店共用同一份 token，门店身份用独立的门店 ID 区分。
+
+1. 在 GitHub 为该账号生成 fine-grained personal access token：只授权本仓库，权限只勾选 `Contents: read`，有效期按需设置。
+2. 在每台客户机以管理员运行 `config-update.bat`，按提示粘贴 token、输入门店 ID（如 `SHOP-A`）。脚本会把它们写入数据目录并收紧 token 文件权限（仅 SYSTEM 与 Administrators 可读）。
+3. 重启服务后，在“设置 → 版本更新”点击“检查更新”。未配置 token 时该接口返回“未配置更新 token”，本地业务不受影响。
+
+也可手工配置，把内容写入数据目录下的两个文件（UTF-8，无 BOM）：
+
+- `C:\ProgramData\SaaS_Sys_Win7\update-token.txt`：token 本体
+- `C:\ProgramData\SaaS_Sys_Win7\shop-id.txt`：门店 ID
+
+或用环境变量 `SAAS_UPDATE_TOKEN`、`SAAS_SHOP_ID`（命令行 `-shop-id` 优先级最高）。
+
+**安全边界**：该 token 是账号级凭据，可读取整个私有仓库（含源码），不仅限于 Release 附件。请只发放只读 token、妥善保管，定期轮换；不要把 token 分发给不受信任的人员。门店 ID 目前只写入 `settings` 表并在检查更新接口回显，不参与版本决策；按门店灰度需要后续接入中央服务，见 `docs/多门店集中管控预留方案.md`。
+
 ## 4. 常用命令
 
 ```bat

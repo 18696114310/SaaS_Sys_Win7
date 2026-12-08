@@ -102,6 +102,16 @@ func main() {
 	if err := st.StartupCheck(); err != nil {
 		logger.Warn("启动检查发现问题，系统进入只读保护或降级模式: %v", err)
 	}
+	if cfg.ShopID != "" {
+		if err := st.SetSetting("shop_id", cfg.ShopID); err != nil {
+			logger.Warn("写入门店标识失败: %v", err)
+		}
+	}
+	if cfg.UpdateToken == "" {
+		logger.Warn("未配置更新 token，网页端检查更新将提示未配置；本地业务不受影响")
+	} else {
+		logger.Info("已加载更新 token（来源不记录），门店标识=%s", cfg.ShopID)
+	}
 
 	handler, err := api.New(st, cfg, logger)
 	if err != nil {

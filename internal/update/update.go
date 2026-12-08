@@ -22,8 +22,54 @@ import (
 	"saas_sys_win7/internal/winservice"
 )
 
-// releaseBase 在测试中可替换为本地 httptest 服务。
-var releaseBase = "https://github.com/18696114310/SaaS_Sys_Win7/releases/latest/download/"
+// apiBase 是 GitHub API 地址，测试中可替换为本地 httptest 服务。
+// 私有仓库必须走 API：网页下载地址会跨域名重定向，Go 会剥掉 Authorization 头；
+// API 的 asset 接口在带 token 访问后返回带签名的临时地址，不依赖请求头。
+var apiBase = "https://api.github.com/repos/18696114310/SaaS_Sys_Win7/releases/"
+
+const (
+	manifestAssetName = "release-manifest.json"
+	acceptJSON        = "application/vnd.github+json"
+	acceptOctet       = "application/octet-stream"
+)
+
+// ghAsset 是 GitHub release 附件的必要字段。
+type ghAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// ghRelease 是 GitHub latest release 响应的必要字段。
+type ghRelease struct {
+	TagName string    `json:"tag_name"`
+	Assets  []ghAsset `json:"assets"`
+}
+
+// assetURL 在 release 中按文件名找附件的 API 地址。
+func assetURL(rel *ghRelease, name string) (string, error) {
+	for _, a := range rel.Assets {
+		if a.Name == name && a.URL != "" {
+			return a.URL, nil
+		}
+	}
+	return "", fmt.Errorf("Release 中找不到附件 %s", name)
+}
+
+// latestRelease 带 token 获取最新 Release 的附件列表。
+func latestRelease(token string) (*ghRelease, error) {
+	if strings.TrimSpace(token) == "" {
+		return nil, fmt.Errorf("未配置更新 token：请在数据目录放置 update-token.txt 或设置 SAAS_UPDATE_TOKEN")
+	}
+	data, err := fetch(apiBase+"latest", token, acceptJSON, 1<<20)
+	if err != nil {
+		return nil, fmt.Errorf("拉取 Release 信息失败: %w", err)
+	}
+	var rel ghRelease
+	if err := json.Unmarshal(data, &rel); err != nil {
+		return nil, fmt.Errorf("解析 Release 信息失败: %w", err)
+	}
+	return &rel, nil
+}
 
 // Manifest 与 scripts/make-manifest.js 的输出字段一一对应。
 type Manifest struct {
@@ -38,8 +84,16 @@ type Manifest struct {
 }
 
 // Latest 从 GitHub Releases 拉取最新发布清单。
-func Latest() (*Manifest, error) {
-	data, err := fetch(releaseBase+"release-manifest.json", 1<<20)
+func Latest(token string) (*Manifest, error) {
+	rel, err := latestRelease(token)
+	if err != nil {
+		return nil, err
+	}
+	u, err := assetURL(rel, manifestAssetName)
+	if err != nil {
+		return nil, err
+	}
+	data, err := fetch(u, token, acceptOctet, 1<<20)
 	if err != nil {
 		return nil, fmt.Errorf("拉取发布清单失败: %w", err)
 	}
@@ -65,9 +119,17 @@ func Latest() (*Manifest, error) {
 }
 
 // Download 下载 exe 到 updates 目录并校验 SHA256，返回临时文件路径。
-func Download(m *Manifest, dataDir string) (string, error) {
+func Download(m *Manifest, dataDir, token string) (string, error) {
 	const maxSize = 100 << 20
-	data, err := fetch(releaseBase+m.ExeName, maxSize)
+	rel, err := latestRelease(token)
+	if err != nil {
+		return "", err
+	}
+	u, err := assetURL(rel, m.ExeName)
+	if err != nil {
+		return "", err
+	}
+	data, err := fetch(u, token, acceptOctet, maxSize)
 	if err != nil {
 		return "", fmt.Errorf("下载新版本失败: %w", err)
 	}
@@ -219,13 +281,26 @@ func healthHost(addr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-func fetch(url string, limit int64) ([]byte, error) {
+// fetch 带 token 请求 GitHub API。请求头不随跨域重定向传递，但 API 会返回签名下载地址。
+func fetch(url, token, accept string, limit int64) ([]byte, error) {
+	req, err := http.NewRequest(http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", "saas-sys-win7")
+	if t := strings.TrimSpace(token); t != "" {
+		req.Header.Set("Authorization", "Bearer "+t)
+	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Get(url)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return nil, fmt.Errorf("HTTP %d：token 无效或权限不足（需仓库 Contents 只读权限）", resp.StatusCode)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
