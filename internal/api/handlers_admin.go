@@ -46,6 +46,21 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, u *User, re
 		return
 	}
 
+	// 会员余额是门店欠顾客的钱，清空业务流水的保底做法：先算总余额，不为 0 时必须二次确认。
+	var totalBalance int64
+	var balanceMembers int64
+	_ = s.store.DB().QueryRow(`SELECT COALESCE(SUM(balance_cents),0),COUNT(*) FROM v_member_balance WHERE balance_cents>0`).
+		Scan(&totalBalance, &balanceMembers)
+	if totalBalance > 0 {
+		ack, _ := body["balance_ack"].(bool)
+		if !ack {
+			writeError(w, http.StatusBadRequest, fmt.Sprintf(
+				"还有 %d 位会员的储值余额合计 %.2f 元没有消费完，清空会一并抹掉。确认无误请勾选「已知晓会员余额清零」后再执行。",
+				balanceMembers, float64(totalBalance)/100))
+			return
+		}
+	}
+
 	// 先备份，再动手；清空之后还能从备份文件恢复。
 	backupName, err := s.store.Backup()
 	if err != nil {
@@ -55,7 +70,10 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, u *User, re
 
 	order := []string{
 		"sales_order_items", "payments", "refunds", "sales_orders",
-		"service_orders", "appointments", "audit_logs", "business_days",
+		"service_orders", "appointments",
+		// 余额流水必须跟着收款记录一起清，否则"充值在、消费没了"会让余额凭空变大。
+		"recharge_orders", "balance_adjusts",
+		"audit_logs", "business_days",
 	}
 	if scope == "factory" {
 		order = append(order, "members", "staff", "service_items", "service_categories", "member_tiers")

@@ -13,8 +13,10 @@ func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request, u *User, 
 		if !s.require(w, u, "member.read") {
 			return
 		}
-		s.listOrError(w, `SELECT m.id,m.name,m.phone,m.tier_id,t.name AS tier_name,t.discount_bp,m.notes,m.active,m.created_at,m.updated_at
+		s.listOrError(w, `SELECT m.id,m.name,m.phone,m.tier_id,t.name AS tier_name,t.discount_bp,
+				COALESCE(b.balance_cents,0) AS balance_cents,m.notes,m.active,m.created_at,m.updated_at
 			FROM members m LEFT JOIN member_tiers t ON t.id=m.tier_id
+			LEFT JOIN v_member_balance b ON b.member_id=m.id
 			WHERE m.active=1 ORDER BY m.id DESC`)
 	case http.MethodPost:
 		if !s.require(w, u, "member.write") {

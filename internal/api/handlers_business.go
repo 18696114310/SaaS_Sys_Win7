@@ -388,7 +388,12 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request, u *User, r
 				invalidID(w)
 				return
 			}
-			list, err := queryMaps(s.store.DB(), `SELECT * FROM sales_orders WHERE id=?`, id)
+			list, err := queryMaps(s.store.DB(), `SELECT o.*,COALESCE(m.name,'') AS member_name,
+				COALESCE(b.balance_cents,0) AS member_balance
+				FROM sales_orders o
+				LEFT JOIN members m ON m.id=o.member_id
+				LEFT JOIN v_member_balance b ON b.member_id=o.member_id
+				WHERE o.id=?`, id)
 			if err != nil {
 				writeError(w, http.StatusInternalServerError, err.Error())
 				return
@@ -569,9 +574,10 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, u *User,
 	}
 	var paymentID int64
 	err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
-		var total, paid int64
+		var total, paid, memberID int64
 		var status string
-		if err := tx.QueryRow(`SELECT total_cents,paid_cents,status FROM sales_orders WHERE id=?`, orderID).Scan(&total, &paid, &status); err != nil {
+		if err := tx.QueryRow(`SELECT total_cents,paid_cents,status,COALESCE(member_id,0) FROM sales_orders WHERE id=?`, orderID).
+			Scan(&total, &paid, &status, &memberID); err != nil {
 			return fmt.Errorf("订单不存在: %w", err)
 		}
 		if status == "cancelled" {
@@ -580,10 +586,34 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, u *User,
 		if paid+amount > total {
 			return fmt.Errorf("收款金额超过应收：已收 %d 分，本次 %d 分，应收 %d 分", paid, amount, total)
 		}
-		res, err := tx.Exec(`INSERT INTO payments(order_id,amount_cents,method,reference,idempotency_key,created_by,created_at) VALUES(?,?,?,?,?,?,?)`,
-			orderID, amount, method, getString(body, "reference"), idem, u.ID, store.Now())
+		// 余额支付：先从视图算一次余额给出人话提示，真正扣款靠下面的条件插入兜底（原子，防并发超扣）。
+		if method == "balance" {
+			if memberID <= 0 {
+				return fmt.Errorf("这单没有绑定会员，不能用余额支付")
+			}
+			bal, err := memberBalanceTx(tx, memberID)
+			if err != nil {
+				return err
+			}
+			if bal < amount {
+				return fmt.Errorf("余额不足：卡内 %d 分，本次要扣 %d 分", bal, amount)
+			}
+		}
+		var res sql.Result
+		var err error
+		if method == "balance" {
+			res, err = tx.Exec(`INSERT INTO payments(order_id,amount_cents,method,reference,idempotency_key,created_by,created_at)
+				SELECT ?,?,?,?,?,?,? WHERE (SELECT COALESCE(balance_cents,0) FROM v_member_balance WHERE member_id=?) >= ?`,
+				orderID, amount, method, getString(body, "reference"), idem, u.ID, store.Now(), memberID, amount)
+		} else {
+			res, err = tx.Exec(`INSERT INTO payments(order_id,amount_cents,method,reference,idempotency_key,created_by,created_at) VALUES(?,?,?,?,?,?,?)`,
+				orderID, amount, method, getString(body, "reference"), idem, u.ID, store.Now())
+		}
 		if err != nil {
 			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return fmt.Errorf("余额不足，扣款未执行")
 		}
 		paymentID, err = res.LastInsertId()
 		if err != nil {
@@ -640,10 +670,10 @@ func (s *Server) handleRefunds(w http.ResponseWriter, r *http.Request, u *User, 
 		writeError(w, http.StatusBadRequest, "订单和退款金额必填")
 		return
 	}
-	var refundID int64
+	var refundID, toBalance int64
 	err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
-		var paid int64
-		if err := tx.QueryRow(`SELECT paid_cents FROM sales_orders WHERE id=?`, orderID).Scan(&paid); err != nil {
+		var paid, memberID int64
+		if err := tx.QueryRow(`SELECT paid_cents,COALESCE(member_id,0) FROM sales_orders WHERE id=?`, orderID).Scan(&paid, &memberID); err != nil {
 			return fmt.Errorf("订单不存在: %w", err)
 		}
 		var refunded int64
@@ -658,9 +688,31 @@ func (s *Server) handleRefunds(w http.ResponseWriter, r *http.Request, u *User, 
 		if err != nil {
 			return err
 		}
-		refundID, err = res.LastInsertId()
-		if err != nil {
+		if refundID, err = res.LastInsertId(); err != nil {
 			return err
+		}
+		// 原路退回：这张单用余额付的部分必须先退回余额（余额不能变现），
+		// 超出余额支付额的部分才按现金退，线下付给顾客。
+		if memberID > 0 {
+			var balancePaid, alreadyBack int64
+			if err := tx.QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE order_id=? AND method='balance'`, orderID).Scan(&balancePaid); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM balance_adjusts
+				WHERE kind='refund' AND ref_type='sales_order' AND ref_id=?`, orderID).Scan(&alreadyBack); err != nil {
+				return err
+			}
+			toBalance = amount
+			if quota := balancePaid - alreadyBack; toBalance > quota {
+				toBalance = quota
+			}
+			if toBalance > 0 {
+				if _, err := tx.Exec(`INSERT INTO balance_adjusts(member_id,kind,amount_cents,ref_type,ref_id,reason,created_by,created_at)
+					VALUES(?,?,?,'sales_order',?,?,?,?)`,
+					memberID, "refund", toBalance, orderID, "订单退款退回余额", u.ID, store.Now()); err != nil {
+					return err
+				}
+			}
 		}
 		newPaid := paid - amount
 		status := "partial_refund"
@@ -674,8 +726,8 @@ func (s *Server) handleRefunds(w http.ResponseWriter, r *http.Request, u *User, 
 		writeError(w, http.StatusBadRequest, "退款登记失败: "+err.Error())
 		return
 	}
-	s.audit(u, "refund", "sales_order", orderID, fmt.Sprintf("refund=%d amount=%d", refundID, amount))
-	writeOK(w, map[string]interface{}{"id": refundID})
+	s.audit(u, "refund", "sales_order", orderID, fmt.Sprintf("refund=%d amount=%d to_balance=%d", refundID, amount, toBalance))
+	writeOK(w, map[string]interface{}{"id": refundID, "to_balance_cents": toBalance, "cash_cents": amount - toBalance})
 }
 
 // handleReports 经营报表：按营业日切换点统计收款、订单、项目销量和员工业绩。
@@ -693,11 +745,27 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request, u *User, 
 	}
 	date := r.URL.Query().Get("date")
 	start, end := s.dayRange(date)
-	var paidCents, refundCents int64
-	var orderCount int64
-	_ = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE created_at>=? AND created_at<?`, start, end).Scan(&paidCents)
-	_ = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM refunds WHERE created_at>=? AND created_at<?`, start, end).Scan(&refundCents)
-	_ = s.store.DB().QueryRow(`SELECT COUNT(*) FROM sales_orders WHERE created_at>=? AND created_at<?`, start, end).Scan(&orderCount)
+	var paidCents, cashInCents, refundCents, refundBalanceCents, rechargeCents, orderCount int64
+	err := s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE created_at>=? AND created_at<?`, start, end).Scan(&paidCents)
+	if err == nil {
+		err = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM payments WHERE method<>'balance' AND created_at>=? AND created_at<?`, start, end).Scan(&cashInCents)
+	}
+	if err == nil {
+		err = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM refunds WHERE created_at>=? AND created_at<?`, start, end).Scan(&refundCents)
+	}
+	if err == nil {
+		err = s.store.DB().QueryRow(`SELECT COALESCE(SUM(amount_cents),0) FROM balance_adjusts WHERE kind='refund' AND created_at>=? AND created_at<?`, start, end).Scan(&refundBalanceCents)
+	}
+	if err == nil {
+		err = s.store.DB().QueryRow(`SELECT COALESCE(SUM(paid_cents),0) FROM recharge_orders WHERE created_at>=? AND created_at<?`, start, end).Scan(&rechargeCents)
+	}
+	if err == nil {
+		err = s.store.DB().QueryRow(`SELECT COUNT(*) FROM sales_orders WHERE created_at>=? AND created_at<?`, start, end).Scan(&orderCount)
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "统计失败: "+err.Error())
+		return
+	}
 	itemStats, _ := queryMaps(s.store.DB(), `SELECT oi.name_snapshot AS name,SUM(oi.qty) AS qty,SUM(oi.amount_cents) AS amount_cents
 		FROM sales_order_items oi JOIN sales_orders o ON o.id=oi.order_id
 		WHERE o.created_at>=? AND o.created_at<? GROUP BY oi.name_snapshot ORDER BY amount_cents DESC`, start, end)
@@ -705,16 +773,27 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request, u *User, 
 		FROM sales_orders o LEFT JOIN service_orders so ON so.id=o.service_order_id
 		LEFT JOIN staff st ON st.id=so.staff_id
 		WHERE o.created_at>=? AND o.created_at<? GROUP BY st.name ORDER BY amount_cents DESC`, start, end)
+	// 口径说明：
+	//   paid_cents      营业额（现金 + 刷卡 + 余额 全部收款）
+	//   cash_in_cents   其中的现金类收款（不含余额支付）
+	//   balance_paid    其中用余额抵扣的部分
+	//   recharge_cents  充值实收，属预收款，不是营业额
+	//   现金退款 = refund_cents - refund_to_balance_cents
 	writeOK(w, map[string]interface{}{
-		"business_day": s.cfg.BusinessDay(time.Now()),
-		"range_start":  start,
-		"range_end":    end,
-		"paid_cents":   paidCents,
-		"refund_cents": refundCents,
-		"net_cents":    paidCents - refundCents,
-		"order_count":  orderCount,
-		"item_stats":   itemStats,
-		"staff_stats":  staffStats,
+		"business_day":            s.cfg.BusinessDay(time.Now()),
+		"range_start":             start,
+		"range_end":               end,
+		"paid_cents":              paidCents,
+		"cash_in_cents":           cashInCents,
+		"balance_paid_cents":      paidCents - cashInCents,
+		"recharge_cents":          rechargeCents,
+		"refund_cents":            refundCents,
+		"refund_to_balance_cents": refundBalanceCents,
+		"net_cents":               paidCents - refundCents,
+		"cash_net_cents":          cashInCents - (refundCents - refundBalanceCents),
+		"order_count":             orderCount,
+		"item_stats":              itemStats,
+		"staff_stats":             staffStats,
 	})
 }
 
@@ -755,7 +834,7 @@ func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
 	startAt, _ := s.dayRange(startDay)
 	_, endAt := s.dayRange(endDay)
 
-	type bucket struct{ paid, refund, orders int64 }
+	type bucket struct{ paid, cash, recharge, refund, orders int64 }
 	buckets := map[string]*bucket{}
 	days := make([]string, 0, 370)
 	for d := startT; !d.After(endT); d = d.AddDate(0, 0, 1) {
@@ -764,7 +843,7 @@ func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
 		days = append(days, key)
 	}
 
-	var paidCents, refundCents, orderCount int64
+	var paidCents, cashCents, rechargeCents, refundCents, orderCount int64
 	sum := func(query string, kind int) {
 		rows, err := s.store.DB().Query(query, startAt, endAt)
 		if err != nil {
@@ -789,6 +868,12 @@ func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
 			case 2:
 				b.orders++
 				orderCount++
+			case 3: // 现金类收款（不含余额支付）
+				b.cash += amount
+				cashCents += amount
+			case 4: // 充值实收（预收款）
+				b.recharge += amount
+				rechargeCents += amount
 			case 1:
 				b.refund += amount
 				refundCents += amount
@@ -799,6 +884,8 @@ func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sum(`SELECT created_at, amount_cents FROM payments WHERE created_at>=? AND created_at<?`, 0)
+	sum(`SELECT created_at, amount_cents FROM payments WHERE method<>'balance' AND created_at>=? AND created_at<?`, 3)
+	sum(`SELECT created_at, paid_cents FROM recharge_orders WHERE created_at>=? AND created_at<?`, 4)
 	sum(`SELECT created_at, amount_cents FROM refunds WHERE created_at>=? AND created_at<?`, 1)
 	sum(`SELECT created_at, 1 FROM sales_orders WHERE created_at>=? AND created_at<?`, 2)
 
@@ -806,11 +893,13 @@ func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
 	for _, key := range days {
 		b := buckets[key]
 		daily = append(daily, map[string]interface{}{
-			"date":         key,
-			"paid_cents":   b.paid,
-			"refund_cents": b.refund,
-			"net_cents":    b.paid - b.refund,
-			"order_count":  b.orders,
+			"date":           key,
+			"paid_cents":     b.paid,
+			"cash_in_cents":  b.cash,
+			"recharge_cents": b.recharge,
+			"refund_cents":   b.refund,
+			"net_cents":      b.paid - b.refund,
+			"order_count":    b.orders,
 		})
 	}
 
@@ -823,15 +912,18 @@ func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
 		WHERE o.created_at>=? AND o.created_at<? GROUP BY st.name ORDER BY amount_cents DESC`, startAt, endAt)
 
 	writeOK(w, map[string]interface{}{
-		"range_start":  startDay,
-		"range_end":    endDay,
-		"paid_cents":   paidCents,
-		"refund_cents": refundCents,
-		"net_cents":    paidCents - refundCents,
-		"order_count":  orderCount,
-		"daily":        daily,
-		"item_stats":   itemStats,
-		"staff_stats":  staffStats,
+		"range_start":        startDay,
+		"range_end":          endDay,
+		"paid_cents":         paidCents,
+		"cash_in_cents":      cashCents,
+		"balance_paid_cents": paidCents - cashCents,
+		"recharge_cents":     rechargeCents,
+		"refund_cents":       refundCents,
+		"net_cents":          paidCents - refundCents,
+		"order_count":        orderCount,
+		"daily":              daily,
+		"item_stats":         itemStats,
+		"staff_stats":        staffStats,
 	})
 }
 

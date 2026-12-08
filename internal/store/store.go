@@ -377,6 +377,49 @@ func (s *Store) migrate() error {
 			opened_at TEXT NOT NULL,
 			closed_at TEXT,
 			backup_name TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE IF NOT EXISTS balance_adjusts(
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			member_id INTEGER NOT NULL REFERENCES members(id),
+			kind TEXT NOT NULL DEFAULT 'adjust',
+			amount_cents INTEGER NOT NULL,
+			ref_type TEXT NOT NULL DEFAULT '',
+			ref_id INTEGER,
+			reason TEXT NOT NULL DEFAULT '',
+			created_by INTEGER REFERENCES users(id),
+			created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS recharge_plans(
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			paid_cents INTEGER NOT NULL,
+			credit_cents INTEGER NOT NULL,
+			active INTEGER NOT NULL DEFAULT 1,
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			created_at TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS recharge_orders(
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			order_no TEXT NOT NULL UNIQUE,
+			member_id INTEGER NOT NULL REFERENCES members(id),
+			plan_id INTEGER,
+			paid_cents INTEGER NOT NULL,
+			credit_cents INTEGER NOT NULL,
+			gift_cents INTEGER NOT NULL DEFAULT 0,
+			method TEXT NOT NULL,
+			reference TEXT NOT NULL DEFAULT '',
+			idempotency_key TEXT UNIQUE,
+			created_by INTEGER REFERENCES users(id),
+			created_at TEXT NOT NULL)`,
+		// 余额不落库：由充值到账、余额支付、退款回余额、调账四类流水现算，避免余额与流水对不上。
+		`CREATE VIEW IF NOT EXISTS v_member_balance AS
+			SELECT m.id AS member_id,
+				COALESCE((SELECT SUM(r.credit_cents) FROM recharge_orders r WHERE r.member_id=m.id),0)
+				+ COALESCE((SELECT SUM(a.amount_cents) FROM balance_adjusts a WHERE a.member_id=m.id),0)
+				- COALESCE((SELECT SUM(p.amount_cents) FROM payments p
+					JOIN sales_orders o ON o.id=p.order_id
+					WHERE p.method='balance' AND o.member_id=m.id),0) AS balance_cents
+			FROM members m`,
+		`CREATE INDEX IF NOT EXISTS idx_recharge_member ON recharge_orders(member_id, created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_recharge_created ON recharge_orders(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_adjust_member ON balance_adjusts(member_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_appointments_time ON appointments(start_at, end_at, status)`,
 		`CREATE INDEX IF NOT EXISTS idx_orders_created ON sales_orders(created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id)`,
@@ -407,6 +450,21 @@ func (s *Store) seed() error {
 			{"普通会员", 10000, 1}, {"银卡会员", 9500, 1}, {"金卡会员", 9000, 1},
 		} {
 			if _, err := tx.Exec(`INSERT INTO member_tiers(name,discount_bp,active) SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM member_tiers WHERE name=?)`, row[0], row[1], row[2], row[0]); err != nil {
+				return err
+			}
+		}
+		// 默认充值档位：只补缺，不覆盖店长改过的档位。
+		for _, p := range []struct {
+			name   string
+			paid   int64
+			credit int64
+			sort   int64
+		}{
+			{"充500", 50000, 50000, 1}, {"充1000送200", 100000, 120000, 2}, {"充2000送500", 200000, 250000, 3},
+		} {
+			if _, err := tx.Exec(`INSERT INTO recharge_plans(name,paid_cents,credit_cents,active,sort_order,created_at)
+				SELECT ?,?,?,1,?,? WHERE NOT EXISTS(SELECT 1 FROM recharge_plans WHERE name=?)`,
+				p.name, p.paid, p.credit, p.sort, Now(), p.name); err != nil {
 				return err
 			}
 		}

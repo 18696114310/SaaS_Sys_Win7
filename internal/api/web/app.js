@@ -6,7 +6,7 @@ var token = '';
 var currentUser = null;
 var currentTab = 'dashboard';
 
-var state = { calDate: '', calAppts: [], cutoff: 0, cashTouched: false, cartKey: null, updateInfo: null, payMethod: 'cash' };
+var state = { calDate: '', calAppts: [], cutoff: 0, cashTouched: false, cartKey: null, updateInfo: null, payMethod: 'cash', rechargePlan: 0 };
 var cart = [];
 var chosenMember = null;
 var svcFilter = 0;
@@ -53,6 +53,11 @@ function fmtDateTime(rfc) {
   var s = String(rfc || '');
   if (s.length < 16) { return s; }
   return dateOf(s) + ' ' + hhmm(s);
+}
+/* 明细表里省掉年份，列宽才够：12-08 19:38 */
+function shortDateTime(rfc) {
+  var s = fmtDateTime(rfc);
+  return s.length > 11 ? s.substring(5) : s;
 }
 /* 带 Z 的 UTC 时间（如发布清单里的 published_at）转成本地时间显示。 */
 function fmtISO(iso) {
@@ -494,7 +499,8 @@ function renderCashier() {
     '<div class="pay-line">找零<b id="payChange">¥0.00</b></div>' +
     '<div class="f-row"><label>服务员工（记进他名下，算他的业绩）</label><select id="staffSel"></select></div>' +
     '<div class="f-row"><label>收款方式</label><select id="payMethodSel">' +
-    '<option value="cash">现金</option><option value="card">刷卡</option><option value="other">其他线下</option></select></div>' +
+    '<option value="cash">现金</option><option value="card">刷卡</option><option value="other">其他线下</option>' +
+    '<option value="balance">会员卡余额（不够的部分补现金）</option></select></div>' +
     '<button type="button" class="btn btn-primary btn-lg" id="payBtn" onclick="submitOrder()">开单并收款</button>' +
     '<div id="payMsg" class="msg"></div>' +
     '</div></div></div></div>';
@@ -636,6 +642,8 @@ function renderCart() {
   if (foot) {
     foot.innerHTML = '<div class="row"><span>项目原价</span><b>' + fmtMoney(t.sub) + '</b></div>' +
       '<div class="row"><span>会员折扣</span><b>' + esc(chosenMember ? (chosenMember.name + ' ' + discountLabel(discountBp())) : '散客不打折') + '</b></div>' +
+      (chosenMember ? '<div class="row"><span>卡内余额</span><b class="' + (Number(chosenMember.balance_cents || 0) > 0 ? 'green' : '') + '">' +
+        fmtMoney(chosenMember.balance_cents || 0) + '</b></div>' : '') +
       '<div class="row total"><span>预计应收</span><b>' + fmtMoney(t.total) + '</b></div>';
   }
   updatePay();
@@ -673,6 +681,7 @@ function chooseMember(id) {
     box.innerHTML = chosenMember
       ? '<div class="mp-chosen">会员：' + esc(chosenMember.name) + ' · ' + esc(chosenMember.phone || '无手机号') +
         ' · ' + esc(chosenMember.tier_name || '普通会员') + ' ' + esc(discountLabel(chosenMember.discount_bp)) +
+        ' · 余额 <b>' + fmtMoney(chosenMember.balance_cents || 0) + '</b>' +
         '<span class="x" onclick="clearMember()">×</span></div>'
       : '';
   }
@@ -736,36 +745,64 @@ function submitOrder() {
     idempotency_key: state.cartKey
   };
   var method = byId('payMethodSel').value;
+  // 余额支付：先用卡内余额抵，不够的部分收现金（一单多笔收款）。
+  var useBalance = 0;
+  if (method === 'balance') {
+    if (!chosenMember) { payMsg('用余额收款要先选会员'); return; }
+    var bal = Number(chosenMember.balance_cents || 0);
+    if (bal <= 0) { payMsg('该会员卡内余额为 0，请改用其他收款方式'); return; }
+    useBalance = bal;
+  }
 
   api('/api/orders', 'POST', payload, function (res) {
     var total = Number(res.total_cents || 0);
-    if (cash < total) {
+    var balUsed = Math.min(useBalance, total);
+    var restDue = total - balUsed;
+    if (cash < restDue) {
       btn.disabled = false;
-      payMsg('服务端应收 ' + fmtMoney(total) + '，高于当前实收，请重新确认金额（订单已生成，可到「收款记录」补收）');
+      payMsg('服务端应收 ' + fmtMoney(total) + '，其中余额可抵 ' + fmtMoney(balUsed) +
+        '，还需收现金 ' + fmtMoney(restDue) + '，请核对金额（订单已生成，可到「收款」里补收）');
       return;
     }
-    api('/api/payments', 'POST', {
-      order_id: res.id, amount_cents: total, method: method,
-      idempotency_key: 'pay-' + state.cartKey
-    }, function () {
+    var finish = function () {
       btn.disabled = false;
-      showReceipt(res.order_no || ('#' + res.id), total, cash, cash - total);
+      showReceipt(res.order_no || ('#' + res.id), total, cash, cash - restDue, balUsed);
       clearCart(true);
       refreshChip();
-    }, function (msg) {
-      btn.disabled = false;
-      payMsg('订单已创建（单号 ' + (res.order_no || res.id) + '），但收款登记失败：' + msg + '。请到「收款记录」补收。');
-    });
+      dropRef('members');
+    };
+    var payCashPart = function () {
+      if (restDue <= 0) { finish(); return; }
+      api('/api/payments', 'POST', {
+        order_id: res.id, amount_cents: restDue, method: (useBalance > 0 ? 'cash' : method),
+        idempotency_key: 'pay2-' + state.cartKey
+      }, finish, function (msg) {
+        btn.disabled = false;
+        payMsg('订单已创建、余额已扣，但现金部分登记失败：' + msg + '。请到「收款」里补收 ' + fmtMoney(restDue));
+      });
+    };
+    if (balUsed > 0) {
+      api('/api/payments', 'POST', {
+        order_id: res.id, amount_cents: balUsed, method: 'balance',
+        idempotency_key: 'pay1-' + state.cartKey
+      }, payCashPart, function (msg) {
+        btn.disabled = false;
+        payMsg('订单已创建，但余额扣款失败：' + msg + '。请到「收款」里改收现金。');
+      });
+    } else {
+      payCashPart();
+    }
   }, function (msg) {
     btn.disabled = false;
     payMsg('开单失败：' + msg);
   });
 }
 
-function showReceipt(orderNo, total, cash, change) {
+function showReceipt(orderNo, total, cash, change, balUsed) {
   var body = '<div class="kv"><span>单号</span><b>' + esc(orderNo) + '</b></div>' +
     '<div class="kv"><span>应收</span><b>' + fmtMoney(total) + '</b></div>' +
-    '<div class="kv"><span>实收</span><b>' + fmtMoney(cash) + '</b></div>' +
+    (balUsed > 0 ? '<div class="kv"><span>余额支付</span><b>' + fmtMoney(balUsed) + '</b></div>' : '') +
+    '<div class="kv"><span>实收现金</span><b>' + fmtMoney(total - (balUsed || 0)) + '</b></div>' +
     '<div class="kv"><span>找零</span><b>' + fmtMoney(change) + '</b></div>' +
     '<p style="margin-top:14px" class="ok">收款完成，可以接待下一位顾客。</p>';
   openModal('收款完成', body, '<button type="button" class="btn" onclick="closeModal();go(\'dashboard\')">回工作台</button>' +
@@ -1103,6 +1140,13 @@ function openPayFor(orderId) {
     var items = res.items || [];
     var total = Number(o.total_cents || 0), paid = Number(o.paid_cents || 0), due = total - paid;
     if (due <= 0) { closeModal(); toast('该单已结清'); refreshApptViews(); return; }
+    var balAvail = Number(o.member_balance || 0);
+    var opts = '<div class="pay-opt"><div class="on" data-m="cash" onclick="pickPay(this)">现金</div></div>' +
+      '<div class="pay-opt"><div data-m="card" onclick="pickPay(this)">刷卡</div></div>' +
+      '<div class="pay-opt"><div data-m="other" onclick="pickPay(this)">其他线下</div></div>';
+    if (Number(o.member_id || 0) > 0 && balAvail > 0) {
+      opts += '<div class="pay-opt"><div data-m="balance" onclick="pickPay(this)">余额 ' + fmtMoney(balAvail) + '</div></div>';
+    }
     var body = '<div class="pay-line">单号<b>' + esc(o.order_no || orderId) + '</b></div>' +
       '<div class="pay-line">会员<b>' + esc(o.member_name || '散客') + '</b></div>';
     for (var i = 0; i < items.length; i++) {
@@ -1114,13 +1158,11 @@ function openPayFor(orderId) {
       (paid > 0 ? '<div class="money-line">已收<b class="green">' + fmtMoney(paid) + '</b></div>' : '') +
       '<div class="money-total">待收<b>' + fmtMoney(due) + '</b></div></div>' +
       '<div class="f-row" style="margin-bottom:6px"><label>收款方式</label></div>' +
-      '<div class="pay-opts" id="payOpts">' +
-      '<div class="pay-opt"><div class="on" data-m="cash" onclick="pickPay(this)">现金</div></div>' +
-      '<div class="pay-opt"><div data-m="card" onclick="pickPay(this)">刷卡</div></div>' +
-      '<div class="pay-opt"><div data-m="other" onclick="pickPay(this)">其他线下</div></div></div>' +
-      '<div class="tip">收了就变「已付款」，计入技师业绩和今日日结；不点收款直接关掉，这单留在「待收款」里，跨天也能收。</div>';
+      '<div class="pay-opts" id="payOpts">' + opts + '</div>' +
+      '<div class="tip">收了就变「已付款」，计入技师业绩和今日日结；不点收款直接关掉，这单留在「待收款」里，跨天也能收。' +
+      (balAvail > 0 ? '选「余额」时先扣卡内余额，不够的部分再单独收现金。' : '') + '</div>';
     var foot = '<button type="button" class="btn" onclick="closeModal()">挂账，稍后收</button>' +
-      '<button type="button" class="btn btn-primary" onclick="submitPay(' + orderId + ',' + due + ')">确认收款 ' + fmtMoney(due) + '</button>';
+      '<button type="button" class="btn btn-primary" onclick="submitPay(' + orderId + ',' + due + ',' + balAvail + ')">确认收款 ' + fmtMoney(due) + '</button>';
     openModal('收款', body, foot);
   }, function (msg) { toast(msg, true); });
 }
@@ -1136,12 +1178,23 @@ function pickPay(el) {
   state.payMethod = el.getAttribute('data-m') || 'cash';
 }
 
-function submitPay(orderId, amount) {
+function submitPay(orderId, amount, balanceAvail) {
   var method = state.payMethod || 'cash';
-  api('/api/payments', 'POST', { order_id: orderId, amount_cents: amount, method: method }, function () {
+  var pay = amount;
+  if (method === 'balance') {
+    pay = Math.min(amount, Number(balanceAvail || 0));
+    if (pay <= 0) { toast('该会员余额为 0，请改用其他收款方式', true); return; }
+  }
+  api('/api/payments', 'POST', { order_id: orderId, amount_cents: pay, method: method }, function () {
     closeModal();
-    toast('收款成功 ' + fmtMoney(amount));
+    if (pay < amount) {
+      toast('已用余额扣 ' + fmtMoney(pay) + '，还差 ' + fmtMoney(amount - pay) + ' 需另收现金');
+    } else {
+      toast('收款成功 ' + fmtMoney(pay));
+    }
     refreshApptViews();
+    loadPendingOrders();
+    dropRef('members');
   }, function (msg) { toast(msg, true); });
 }
 
@@ -1198,10 +1251,16 @@ function loadMembers() {
       ['name', '姓名', null, function (v) { return '<b>' + esc(v) + '</b>'; }],
       ['phone', '手机号', null, function (v) { return esc(v || '-'); }],
       ['tier_name', '等级', null, function (v) { return '<span class="tag tag-blue">' + esc(v || '普通会员') + '</span>'; }],
+      ['balance_cents', '余额', 'num', function (v) {
+        var n = Number(v || 0);
+        return '<b' + (n > 0 ? ' class="green"' : '') + '>' + fmtMoney(n) + '</b>';
+      }],
       ['discount_bp', '折扣', null, function (v) { return esc(discountLabel(v)); }],
       ['created_at', '建档时间', null, function (v) { return esc(dateOf(v)); }]
     ], function (row) {
       return '<a class="link-op" onclick="cashierForMember(' + row.id + ')">开单</a>' +
+        '<a class="link-op" onclick="openRechargeModal(' + row.id + ')">充值</a>' +
+        '<a class="link-op" onclick="openMemberBalance(' + row.id + ')">明细</a>' +
         '<a class="link-op" onclick="openNewApptForMember(' + row.id + ')">预约</a>';
     }, '没有符合条件的会员');
   });
@@ -1235,6 +1294,203 @@ function saveMember() {
     toast('会员已建档');
     if (currentTab === 'members') { loadMembers(); } else { renderDashboard(); }
   }, function (msg) { byId('mbMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>'; });
+}
+
+/* ==================== 会员储值（预充值） ==================== */
+
+/* 充值弹窗：选店里配好的档位，或手填金额；赠送金额由档位带出，也可以手填。 */
+function openRechargeModal(memberId) {
+  api('/api/members/' + memberId + '/balance', 'GET', null, function (res) {
+    api('/api/recharge-plans', 'GET', null, function (p) {
+      var plans = p.items || [];
+      state.rechargePlan = 0;
+      var btns = '';
+      for (var i = 0; i < plans.length; i++) {
+        var pl = plans[i];
+        btns += '<div class="plan-opt" data-id="' + pl.id + '" data-paid="' + pl.paid_cents + '" data-credit="' + pl.credit_cents +
+          '" onclick="pickPlan(this)"><b>' + esc(pl.name) + '</b><span>收 ' + fmtMoney(pl.paid_cents) +
+          ' / 到账 ' + fmtMoney(pl.credit_cents) + '</span></div>';
+      }
+      var body = '<div class="money-box"><div class="money-line">会员<b>' + esc(res.member_name || '') +
+        '</b></div><div class="money-line">当前余额<b class="green">' + fmtMoney(res.balance_cents || 0) + '</b></div></div>' +
+        (btns ? '<div class="plan-list">' + btns + '</div>' : '<div class="tip">店里还没有充值档位，可直接手填金额，或到「设置 → 充值档位」添加。</div>') +
+        '<div class="f-row"><label>实收金额（元）</label><input type="text" id="rcPaid" placeholder="例如 1000" onkeyup="onRechargeInput()"></div>' +
+        '<div class="f-row"><label>赠送金额（元，可留空）</label><input type="text" id="rcGift" placeholder="例如 200" onkeyup="onRechargeInput()"></div>' +
+        '<div class="f-row"><label>收款方式</label><select id="rcMethod">' +
+        '<option value="cash">现金</option><option value="card">刷卡</option><option value="wechat">微信</option>' +
+        '<option value="alipay">支付宝</option><option value="other">其他</option></select></div>' +
+        '<div class="tip" id="rcPreview">到账金额 = 实收 + 赠送，充值金额进余额但不能退现金。</div>' +
+        '<div id="rcMsg" class="msg"></div>';
+      openModal('会员充值', body, '<button type="button" class="btn" onclick="closeModal()">取消</button>' +
+        '<button type="button" class="btn btn-primary" onclick="submitRecharge(' + memberId + ')">确认充值</button>');
+    }, function (msg) { toast(msg, true); });
+  }, function (msg) { toast(msg, true); });
+}
+
+function pickPlan(el) {
+  var box = el.parentNode.getElementsByTagName('div');
+  for (var i = 0; i < box.length; i++) { box[i].className = 'plan-opt'; }
+  el.className = 'plan-opt on';
+  state.rechargePlan = Number(el.getAttribute('data-id')) || 0;
+  var paid = Number(el.getAttribute('data-paid')) || 0;
+  var credit = Number(el.getAttribute('data-credit')) || 0;
+  byId('rcPaid').value = (paid / 100).toFixed(2);
+  byId('rcGift').value = ((credit - paid) / 100).toFixed(2);
+  previewRecharge();
+}
+
+/* 手改金额就视为不用档位，档位选中状态一并取消，避免和档位规则打架。 */
+function onRechargeInput() {
+  state.rechargePlan = 0;
+  var list = document.getElementById('rcPaid');
+  if (!list) { return; }
+  var opts = document.getElementsByTagName('div');
+  for (var i = 0; i < opts.length; i++) {
+    if (opts[i].className === 'plan-opt on') { opts[i].className = 'plan-opt'; }
+  }
+  previewRecharge();
+}
+
+function previewRecharge() {  var el = byId('rcPreview');
+  if (!el) { return; }
+  var paid = parseCents(byId('rcPaid').value);
+  var gift = parseCents(byId('rcGift').value);
+  if (paid === null) { el.innerHTML = '实收金额格式不正确，例如 1000 或 1000.50'; return; }
+  var total = paid + (gift || 0);
+  el.innerHTML = '本次收现金 <b>' + fmtMoney(paid) + '</b>，到账 <b class="green">' + fmtMoney(total) + '</b>' +
+    (gift > 0 ? '，其中赠送 ' + fmtMoney(gift) : '');
+}
+
+function submitRecharge(memberId) {
+  var paid = parseCents(byId('rcPaid').value);
+  var gift = parseCents(byId('rcGift').value) || 0;
+  if (paid === null || paid <= 0) {
+    byId('rcMsg').innerHTML = '<span class="bad">请填写实收金额，例如 1000</span>';
+    return;
+  }
+  var payload = { member_id: memberId, method: byId('rcMethod').value, idempotency_key: 'rc-' + new Date().getTime() + '-' + Math.floor(Math.random() * 1000000) };
+  if (state.rechargePlan > 0) {
+    payload.plan_id = state.rechargePlan;
+  } else {
+    payload.paid_cents = paid;
+    payload.gift_cents = gift;
+  }
+  var btn = byId('rcMsg');
+  btn.innerHTML = '<span class="ok">正在提交…</span>';
+  api('/api/recharges', 'POST', payload, function (res) {
+    closeModal();
+    dropRef('members');
+    if (chosenMember && Number(chosenMember.id) === Number(memberId)) {
+      chosenMember.balance_cents = res.balance_cents;
+    }
+    toast('充值成功，到账 ' + fmtMoney(res.credit_cents));
+    if (currentTab === 'members') { loadMembers(); }
+  }, function (msg) { btn.innerHTML = '<span class="bad">' + esc(msg) + '</span>'; });
+}
+
+/* 余额明细：充了多少、花了多少、退了多少，一条一条摆出来。 */
+function openMemberBalance(memberId) {
+  api('/api/members/' + memberId + '/balance', 'GET', null, function (res) {
+    var kindName = { recharge: '充值', consume: '余额消费', refund: '退款退回', adjust: '手工调账' };
+    var rows = res.items || [];
+    var html = '<div class="money-box"><div class="money-line">会员<b>' + esc(res.member_name || '') + '</b></div>' +
+      '<div class="money-total">当前余额<b>' + fmtMoney(res.balance_cents || 0) + '</b></div></div>';
+    if (!rows.length) {
+      html += '<div class="empty">还没有余额变动记录</div>';
+    } else {
+      html += '<table class="bal-tx"><thead><tr><th>时间</th><th>类型</th><th class="num">变动</th><th>单号 / 说明</th></tr></thead><tbody>';
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        var amt = Number(r.change_cents || 0);
+        var ref = String(r.ref || '');
+        if (ref.length > 16) { ref = ref.substring(0, 16) + '…'; }
+        html += '<tr><td>' + esc(shortDateTime(r.at)) + '</td>' +
+          '<td>' + esc(kindName[r.kind] || r.kind) + '</td>' +
+          '<td class="num"><b class="' + (amt >= 0 ? 'green' : '') + '">' + (amt >= 0 ? '+' : '-') + fmtMoney(Math.abs(amt)) + '</b></td>' +
+          '<td class="ref">' + esc(ref) + (r.reason ? ' · ' + esc(r.reason) : '') +
+          (r.kind === 'recharge' ? ' · 收 ' + fmtMoney(r.paid_cents) + ' 送 ' + fmtMoney(r.gift_cents) : '') + '</td></tr>';
+      }
+      html += '</tbody></table>';
+    }
+    openModal('余额明细', html, '<button type="button" class="btn" onclick="closeModal()">关闭</button>' +
+      '<button type="button" class="btn btn-primary" onclick="closeModal();openRechargeModal(' + memberId + ')">充值</button>');
+  }, function (msg) { toast(msg, true); });
+}
+
+/* 充值档位管理（设置页）：店长自己定"充多少送多少"。 */
+function loadPlans() {
+  var box = byId('planList');
+  if (!box) { return; }
+  api('/api/recharge-plans', 'GET', null, function (res) {
+    var rows = res.items || [];
+    if (!rows.length) { box.innerHTML = '<div class="empty">还没有充值档位，点右上角「新增档位」添加</div>'; return; }
+    var html = '<table><thead><tr><th>档位</th><th class="num">实收</th><th class="num">到账</th><th class="num">赠送</th><th class="act">操作</th></tr></thead><tbody>';
+    for (var i = 0; i < rows.length; i++) {
+      var p = rows[i];
+      html += '<tr><td><b>' + esc(p.name) + '</b></td>' +
+        '<td class="num">' + fmtMoney(p.paid_cents) + '</td>' +
+        '<td class="num">' + fmtMoney(p.credit_cents) + '</td>' +
+        '<td class="num green">' + fmtMoney(p.credit_cents - p.paid_cents) + '</td>' +
+        '<td class="act"><a class="link-op" onclick="openPlanModal(' + p.id + ')">修改</a>' +
+        '<a class="link-op" onclick="disablePlan(' + p.id + ')">停用</a></td></tr>';
+    }
+    box.innerHTML = html + '</tbody></table>';
+  }, function (msg) { box.innerHTML = '<div class="empty">' + esc(msg) + '</div>'; });
+}
+
+/* 传 0 表示新增；传编号时从列表里取回该档位再填表，避免把名称拼进 onclick 造成引号问题。 */
+function openPlanModal(id) {
+  if (!id) { renderPlanForm(null); return; }
+  api('/api/recharge-plans', 'GET', null, function (res) {
+    var list = res.items || [], hit = null;
+    for (var i = 0; i < list.length; i++) {
+      if (Number(list[i].id) === Number(id)) { hit = list[i]; break; }
+    }
+    renderPlanForm(hit);
+  }, function (msg) { toast(msg, true); });
+}
+
+function renderPlanForm(p) {
+  var id = p ? p.id : 0;
+  var body = '<div class="f-row"><label>档位名称</label><input type="text" id="plName" value="' +
+    esc(p ? p.name : '') + '" placeholder="例如 充1000送200"></div>' +
+    '<div class="f-row"><label>实收金额（元）</label><input type="text" id="plPaid" value="' +
+    (p ? (p.paid_cents / 100).toFixed(2) : '') + '" placeholder="1000"></div>' +
+    '<div class="f-row"><label>到账金额（元）</label><input type="text" id="plCredit" value="' +
+    (p ? (p.credit_cents / 100).toFixed(2) : '') + '" placeholder="1200（等于实收表示不赠送）"></div>' +
+    '<div class="tip">到账金额大于实收的部分就是赠送，赠送的钱能消费但不能退现金。</div>' +
+    '<div id="plMsg" class="msg"></div>';
+  openModal(id ? '修改充值档位' : '新增充值档位', body,
+    '<button type="button" class="btn" onclick="closeModal()">取消</button>' +
+    '<button type="button" class="btn btn-primary" onclick="savePlan(' + id + ')">保存</button>');
+}
+
+function savePlan(id) {
+  var payload = {
+    name: trim(byId('plName').value),
+    paid_cents: parseCents(byId('plPaid').value),
+    credit_cents: parseCents(byId('plCredit').value)
+  };
+  if (!payload.name) { byId('plMsg').innerHTML = '<span class="bad">档位名称必填</span>'; return; }
+  if (payload.paid_cents === null || payload.paid_cents <= 0) { byId('plMsg').innerHTML = '<span class="bad">实收金额必须大于 0</span>'; return; }
+  if (payload.credit_cents === null || payload.credit_cents < payload.paid_cents) {
+    byId('plMsg').innerHTML = '<span class="bad">到账金额不能小于实收金额</span>';
+    return;
+  }
+  var url = id ? '/api/recharge-plans/' + id : '/api/recharge-plans';
+  api(url, 'POST', payload, function () {
+    closeModal();
+    toast('档位已保存');
+    loadPlans();
+  }, function (msg) { byId('plMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>'; });
+}
+
+function disablePlan(id) {
+  if (!confirm('停用这个档位？已经充过的记录不受影响。')) { return; }
+  api('/api/recharge-plans/' + id, 'POST', { action: 'disable' }, function () {
+    toast('档位已停用');
+    loadPlans();
+  }, function (msg) { toast(msg, true); });
 }
 
 function cashierForMember(id) {
@@ -1714,14 +1970,18 @@ function loadReport() {
   byId('reportDaily').innerHTML = '加载中…';
   api('/api/reports/range?start=' + encodeURIComponent(s) + '&end=' + encodeURIComponent(e), 'GET', null, function (res) {
     var avg = res.order_count > 0 ? Math.round(res.paid_cents / res.order_count) : 0;
-    byId('reportKpi').innerHTML = kpiCard('区间收款', fmtMoney(res.paid_cents), res.range_start + ' 至 ' + res.range_end) +
-      kpiCard('区间退款', fmtMoney(res.refund_cents), '') +
+    byId('reportKpi').innerHTML = kpiCard('营业额', fmtMoney(res.paid_cents), '含卡内余额消费 ' + fmtMoney(res.balance_paid_cents || 0)) +
+      kpiCard('实收现金', fmtMoney(res.cash_in_cents || 0), '现金 / 刷卡 / 微信') +
+      kpiCard('充值（预收）', fmtMoney(res.recharge_cents || 0), '不算营业额') +
+      kpiCard('退款', fmtMoney(res.refund_cents), '') +
       kpiCard('净收入', fmtMoney(res.net_cents), '') +
       kpiCard('订单数', esc(fmtNumber(res.order_count)), '客单价 ' + fmtMoney(avg));
     byId('reportDaily').innerHTML = tableHtml(res.daily || [], [
       ['date', '营业日', null, function (v) { return esc(prettyDate(v)); }],
       ['order_count', '单数', 'num'],
-      ['paid_cents', '收款', 'money'],
+      ['paid_cents', '营业额', 'money'],
+      ['cash_in_cents', '其中现金', 'money', function (v) { return esc(fmtMoney(v || 0)); }],
+      ['recharge_cents', '充值', 'money', function (v) { return esc(fmtMoney(v || 0)); }],
       ['refund_cents', '退款', 'money'],
       ['net_cents', '净收入', 'money', function (v) { return '<b>' + fmtMoney(v) + '</b>'; }]
     ], null, '区间内没有记录');
@@ -1811,6 +2071,9 @@ function renderSettings() {
     '<div class="panel"><div class="panel-head"><span class="panel-title">员工账号</span>' +
     '<span class="more" onclick="openUserModal()">+ 新增账号</span></div>' +
     '<div class="panel-body tight" id="userList">加载中…</div></div>' +
+    '<div class="panel"><div class="panel-head"><span class="panel-title">充值档位</span>' +
+    '<span class="more" onclick="openPlanModal(0)">+ 新增档位</span></div>' +
+    '<div class="panel-body tight" id="planList">加载中…</div></div>' +
     '<div class="panel"><div class="panel-head"><span class="panel-title">修改密码</span></div>' +
     '<div class="panel-body"><div class="f-row"><label>原密码</label><input type="password" id="pwdOld"></div>' +
     '<div class="f-row"><label>新密码</label><input type="password" id="pwdNew"></div>' +
@@ -1835,6 +2098,7 @@ function renderSettings() {
   byId('content').innerHTML = html;
 
   loadUsers();
+  loadPlans();
 
   api('/api/shop', 'GET', null, function (res) {
     if (!byId('shopNameInput')) { return; }
@@ -1898,14 +2162,18 @@ var ROLE_NAMES = { admin: '店长（全部权限）', front_desk: '前台', styl
 
 /* 清空数据：先在弹窗里说清楚删什么、留什么，再要求原样输入「清空数据」四个字，
    最后服务端还会自己再核一遍口令、并且先备份再删。 */
-function resetData(scope) {
+function resetData(scope, ackBalance) {
   var txt = scope === 'factory'
     ? '恢复出厂会清空：预约、服务单、订单、收款、退款、会员、员工、服务项目，并补回系统自带的会员等级和示例项目。'
-    : '清空业务单据会清空：预约、服务单、订单、收款、退款、操作日志、营业日记录；会员、员工、服务项目保留。';
-  var input = window.prompt(txt + '\n\n两种方式都保留登录账号和门店设置，清空前会自动备份。\n确认请原样输入：清空数据', '');
-  if (input === null) { return; }
-  if (trim(input) !== '清空数据') { toast('确认口令不对，已取消', true); return; }
-  api('/api/admin/reset', 'POST', { scope: scope, confirm: '清空数据' }, function (res) {
+    : '清空业务单据会清空：预约、服务单、订单、收款、退款、充值记录、余额流水、操作日志、营业日记录；会员、员工、服务项目保留。';
+  if (!ackBalance) {
+    var input = window.prompt(txt + '\n\n注意：会员卡里的余额也会一并清零（那是预收款，清空等于抹掉欠顾客的钱）。\n两种方式都保留登录账号和门店设置，清空前会自动备份。\n确认请原样输入：清空数据', '');
+    if (input === null) { return; }
+    if (trim(input) !== '清空数据') { toast('确认口令不对，已取消', true); return; }
+  }
+  var payload = { scope: scope, confirm: '清空数据' };
+  if (ackBalance) { payload.balance_ack = true; }
+  api('/api/admin/reset', 'POST', payload, function (res) {
     byId('resetMsg').innerHTML = '<span class="ok">已清空，备份文件：' + esc(res.backup) + '</span>';
     toast('数据已清空，可以重新开始测试');
     refs = { members: null, services: null, tiers: null, staff: null, categories: null };
@@ -1913,6 +2181,14 @@ function resetData(scope) {
     chosenMember = null;
     go('dashboard');
   }, function (msg) {
+    // 服务端发现有会员余额没消费完时会拒绝，这里再确认一次并带上知会标记。
+    if (!ackBalance && msg.indexOf('储值余额') >= 0) {
+      if (window.confirm(msg + '\n\n确实要连同余额一起清空吗？（清空前的备份文件可以找回）')) {
+        resetData(scope, true);
+        return;
+      }
+      toast('已取消清空', true);
+    }
     byId('resetMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
   });
 }

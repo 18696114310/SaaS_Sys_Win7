@@ -326,3 +326,22 @@ th.act, td.act { padding-left: 22px; white-space: nowrap; }
 .pending-item .desc em { display: block; font-style: normal; font-size: 11px; color: #9ca3af; }
 .pending-item .btn { float: right; margin-left: 10px; }
 .pending-item .amt { float: right; font-size: 15px; font-weight: 700; color: #dc2626; line-height: 28px; margin-left: 12px; }
+
+/* ---------- 会员储值：充值档位选择 ---------- */
+.plan-list { margin: 8px 0 12px; }
+.plan-opt { display: inline-block; vertical-align: top; width: 31.5%; margin: 0 1.5% 8px 0; padding: 8px 6px;
+  border: 1px solid #e5e7eb; border-radius: 8px; text-align: center; cursor: pointer; background: #fff; }
+.plan-opt:nth-child(3n) { margin-right: 0; }
+.plan-opt:hover { border-color: #1677ff; }
+.plan-opt.on { border-color: #1677ff; background: #f5f9ff; }
+.plan-opt b { display: block; font-size: 13px; color: #1f2937; }
+.plan-opt span { display: block; font-size: 11px; color: #6b7280; margin-top: 3px; }
+.plan-opt.on b { color: #1677ff; }
+
+/* ---------- 余额明细表：固定列宽，避免长单号把列挤成竖排 ---------- */
+.bal-tx { table-layout: fixed; width: 100%; }
+.bal-tx th, .bal-tx td { padding: 7px 8px; }
+.bal-tx th:nth-child(1), .bal-tx td:nth-child(1) { width: 84px; white-space: nowrap; }
+.bal-tx th:nth-child(2), .bal-tx td:nth-child(2) { width: 68px; white-space: nowrap; }
+.bal-tx th:nth-child(3), .bal-tx td:nth-child(3) { width: 78px; white-space: nowrap; }
+.bal-tx td.ref { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

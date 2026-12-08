@@ -131,7 +131,22 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 	case "status":
 		s.handleStatus(w, r, user)
 	case "members":
+		// /api/members/{id}/balance 查余额与明细，/api/members/{id}/adjust 手工调账。
+		if len(rest) >= 2 {
+			switch rest[1] {
+			case "balance":
+				s.handleMemberBalance(w, r, user, rest)
+				return
+			case "adjust":
+				s.handleMemberAdjust(w, r, user, rest)
+				return
+			}
+		}
 		s.handleMembers(w, r, user, rest)
+	case "recharge-plans":
+		s.handleRechargePlans(w, r, user, rest)
+	case "recharges":
+		s.handleRecharges(w, r, user, rest)
 	case "tiers":
 		s.handleTiers(w, r, user, rest)
 	case "staff":
