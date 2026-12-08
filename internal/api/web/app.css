@@ -24,11 +24,12 @@ a:hover { text-decoration: underline; }
 
 /* ---------- 左侧菜单 ---------- */
 .sidebar { position: fixed; left: 0; top: 0; bottom: 0; width: 208px; background: #001529; overflow: hidden; z-index: 20; }
-.logo { height: 60px; line-height: 60px; padding: 0 16px; border-bottom: 1px solid rgba(255, 255, 255, .08); }
+/* logo 是固定 60px 的两行块：行高必须收回 1.3，否则 60px 行高 x2 行 = 120px，会溢出到菜单区把「今日工作」盖住。 */
+.logo { height: 60px; line-height: 60px; padding: 0 16px; border-bottom: 1px solid rgba(255, 255, 255, .08); overflow: hidden; }
 .logo .mark { display: inline-block; width: 30px; height: 30px; line-height: 30px; text-align: center; border-radius: 7px; background: #1677ff; color: #fff; font-size: 14px; font-weight: 700; vertical-align: middle; }
-.logo .txt { display: inline-block; vertical-align: middle; margin-left: 9px; }
-.logo .t1 { font-size: 14px; font-weight: 700; color: #fff; letter-spacing: .5px; }
-.logo .t2 { font-size: 10px; color: #6b7a8d; }
+.logo .txt { display: inline-block; vertical-align: middle; margin-left: 9px; line-height: 1.35; }
+.logo .t1 { display: block; font-size: 14px; font-weight: 700; color: #fff; letter-spacing: .5px; }
+.logo .t2 { display: block; font-size: 10px; color: #6b7a8d; }
 .menu-group { padding: 9px 16px 4px; font-size: 11px; color: #55677c; letter-spacing: 1px; }
 /* 菜单独立滚动：顶部 60 是 logo，底部 40 是页脚，其余全给菜单。
    这样菜单再多也只在中间滚动，不会被页脚盖住最后几项。 */
@@ -256,3 +257,49 @@ th.act, td.act { padding-left: 22px; white-space: nowrap; }
 /* ---------- 提示 ---------- */
 .toast { position: fixed; top: 18px; right: 20px; z-index: 1000; display: none; padding: 10px 16px; border-radius: 6px; background: #111827; color: #fff; font-size: 13px; box-shadow: 0 6px 20px rgba(0, 0, 0, .25); }
 .toast-bad { background: #b91c1c; }
+
+/* ---------- 预约状态：色块金额、步骤条、收款方式、待收款条 ---------- */
+.cal-ev .amt { float: right; font-size: 10px; font-weight: 700; color: #dc2626; margin-left: 6px; }
+.cal-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin: 0 4px 0 12px; vertical-align: middle; }
+
+.steps { display: table; width: 100%; table-layout: fixed; margin: 12px 0 14px; }
+.step { display: table-cell; text-align: center; position: relative; }
+.step i { display: block; width: 14px; height: 14px; border-radius: 50%; background: #e5e7eb; margin: 0 auto 5px; position: relative; z-index: 2; }
+.step b { display: block; font-size: 11px; font-weight: 600; color: #9ca3af; }
+.step:before { content: ''; position: absolute; top: 7px; left: -50%; width: 100%; height: 2px; background: #e5e7eb; z-index: 1; }
+.step:first-child:before { display: none; }
+.step.done i { background: #1677ff; }
+.step.done b { color: #1f2937; }
+.step.done:before { background: #1677ff; }
+.step.cur i { background: #7c3aed; box-shadow: 0 0 0 3px #ede9fe; }
+.step.cur b { color: #7c3aed; }
+.step.cur:before { background: #7c3aed; }
+
+.money-box { background: #fafbfc; border-radius: 7px; padding: 10px 12px; margin: 10px 0; }
+.money-line { font-size: 12px; color: #6b7280; padding: 3px 0; overflow: hidden; }
+.money-line b { float: right; color: #1f2937; font-weight: 600; }
+.money-line b.green { color: #16a34a; }
+.money-total { border-top: 1px dashed #e5e7eb; margin-top: 6px; padding-top: 8px; font-size: 13px; color: #374151; font-weight: 600; overflow: hidden; }
+.money-total b { float: right; color: #dc2626; font-size: 19px; font-weight: 700; }
+
+.tip { background: #f0f9ff; border-left: 3px solid #38bdf8; color: #0c4a6e; font-size: 11px; padding: 8px 10px; border-radius: 0 5px 5px 0; line-height: 1.7; margin-top: 8px; }
+
+.pay-opts { display: table; width: 100%; table-layout: fixed; margin: 4px 0 10px; }
+.pay-opt { display: table-cell; padding-right: 8px; }
+.pay-opt:last-child { padding-right: 0; }
+.pay-opt div { border: 1px solid #e5e7eb; border-radius: 7px; padding: 9px 6px; text-align: center; font-size: 12px; color: #374151; cursor: pointer; }
+.pay-opt div.on { border-color: #1677ff; background: #f5f9ff; color: #1677ff; font-weight: 700; }
+
+.pending-bar { background: #fff; border: 1px solid #fecaca; border-radius: 9px; margin-bottom: 14px; overflow: hidden; }
+.pending-head { background: #fff7f7; padding: 9px 16px; border-bottom: 1px solid #fee2e2; line-height: 24px; }
+.pending-head b { font-size: 14px; color: #b91c1c; }
+.pending-head .amt { font-size: 17px; font-weight: 700; color: #dc2626; margin-left: 8px; }
+.pending-head .hint { float: right; font-size: 11px; color: #9ca3af; }
+.pending-item { padding: 9px 16px; border-bottom: 1px solid #fef2f2; overflow: hidden; }
+.pending-item:last-child { border-bottom: none; }
+.pending-item .who { float: left; width: 92px; font-size: 13px; font-weight: 600; }
+.pending-item .who span { display: block; font-size: 11px; color: #9ca3af; font-weight: normal; }
+.pending-item .desc { float: left; width: 320px; font-size: 12px; color: #6b7280; }
+.pending-item .desc em { display: block; font-style: normal; font-size: 11px; color: #9ca3af; }
+.pending-item .btn { float: right; margin-left: 10px; }
+.pending-item .amt { float: right; font-size: 15px; font-weight: 700; color: #dc2626; line-height: 28px; margin-left: 12px; }

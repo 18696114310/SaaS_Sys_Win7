@@ -6,7 +6,7 @@ var token = '';
 var currentUser = null;
 var currentTab = 'dashboard';
 
-var state = { calDate: '', calAppts: [], cutoff: 0, cashTouched: false, cartKey: null, updateInfo: null };
+var state = { calDate: '', calAppts: [], cutoff: 0, cashTouched: false, cartKey: null, updateInfo: null, payMethod: 'cash' };
 var cart = [];
 var chosenMember = null;
 var svcFilter = 0;
@@ -199,6 +199,8 @@ function crumbOf(tab) {
 
 function go(tab) {
   currentTab = tab;
+  // 每次切页都清掉引用数据缓存：会员/项目/员工改动后，别的页面不该看到旧列表。
+  refs = { members: null, services: null, tiers: null, staff: null, categories: null };
   for (var g = 0; g < NAV.length; g++) {
     for (var i = 0; i < NAV[g].items.length; i++) {
       var el = byId('nav-' + NAV[g].items[i][0]);
@@ -305,9 +307,10 @@ function tableHtml(items, cols, actions, emptyText) {
 
 function statusTag(s) {
   var map = {
-    booked: ['tag-blue', '已预约'], checked_in: ['tag-orange', '已到店'], in_service: ['tag-purple', '服务中'],
-    completed: ['tag-green', '已完成'], cancelled: ['tag-gray', '已取消'],
-    open: ['tag-orange', '待收款'], partial: ['tag-blue', '部分收款'], paid: ['tag-green', '已结清'],
+    booked: ['tag-blue', '已预约'], checked_in: ['tag-orange', '已签到'], in_service: ['tag-purple', '服务中'],
+    pending_payment: ['tag-red', '待付款'], completed: ['tag-green', '服务完成'],
+    cancelled: ['tag-gray', '已取消'], paid: ['tag-green', '已付款'],
+    open: ['tag-orange', '待收款'], partial: ['tag-blue', '部分收款'],
     refunded: ['tag-red', '已退款'], partial_refund: ['tag-red', '部分退款'],
     pending: ['tag-orange', '待开始'], done: ['tag-green', '已完成']
   };
@@ -401,8 +404,7 @@ function loadDashAppts() {
     for (var i = 0; i < items.length; i++) {
       var a = items[i];
       var ops = '';
-      if (a.status === 'booked') { ops += '<button type="button" class="btn btn-sm" onclick="apptAction(' + a.id + ',\'checkin\')">签到</button>'; }
-      if (a.status === 'checked_in' || a.status === 'booked') { ops += '<button type="button" class="btn btn-sm" onclick="apptAction(' + a.id + ',\'complete\')">完成</button>'; }
+      ops = apptOps(a);
       html += '<div class="tl-item">' +
         '<div class="tl-time">' + esc(hhmm(a.start_at)) + '</div>' +
         '<div class="tl-info"><div class="tl-name">' + esc(a.member_name || '散客') + ' · ' + esc(a.service_name || '未选项目') + '</div>' +
@@ -440,6 +442,7 @@ function quickBackup() {
 function renderCashier() {
   var html = '<div class="page-head"><span class="page-title">开单收银</span>' +
     '<span class="page-desc">选项目 → 确认会员 → 收款，金额以服务端计算为准</span></div>';
+  html += '<div id="pendingBar"></div>';
   html += '<div class="cashier">' +
     '<div class="col items"><div class="panel"><div class="panel-head"><span class="panel-title">服务项目</span>' +
     '<span class="hint">点击加入订单</span></div><div class="cat-tabs" id="catTabs"></div>' +
@@ -463,6 +466,7 @@ function renderCashier() {
     '</div></div></div></div>';
   byId('content').innerHTML = html;
 
+  loadPendingOrders();
   ensure('categories', function () { renderCatTabs(); });
   ensure('services', function () { renderSvcList(); });
   ensure('members', function () {});
@@ -815,12 +819,15 @@ function drawCalendar(staff, appts) {
       var cell = grid[i][r];
       if (cell === 'skip') { continue; }
       if (cell) {
-        var c = CAL_COLORS[i % CAL_COLORS.length];
-        var st = cell.ev.status === 'cancelled' ? 'tag-gray' : '';
+        var c = APP_STATUS_COLORS[cell.ev.status] || CAL_COLORS[i % CAL_COLORS.length];
+        var money = '';
+        if (cell.ev.status === 'pending_payment' && Number(cell.ev.total_cents) > 0) {
+          money = '<span class="amt">' + fmtMoney(Number(cell.ev.total_cents) - Number(cell.ev.paid_cents || 0)) + '</span>';
+        }
         html += '<td rowspan="' + cell.span + '">' +
           '<div class="cal-ev" style="background:' + c.bg + ';border-left-color:' + c.bd + '" onclick="openApptModal(' + cell.ev.id + ')">' +
-          '<div class="t">' + esc(hhmm(cell.ev.start_at) + ' ' + (cell.ev.member_name || '散客')) + '</div>' +
-          '<div class="m">' + esc(cell.ev.service_name || '') + (cell.ev.status === 'cancelled' ? ' · 已取消' : '') + '</div>' +
+          '<div class="t">' + money + esc(hhmm(cell.ev.start_at) + ' ' + (cell.ev.member_name || '散客')) + '</div>' +
+          '<div class="m">' + esc((cell.ev.service_name || '') + ' · ' + appStatusText(cell.ev.status)) + '</div>' +
           '</div></td>';
         continue;
       }
@@ -832,7 +839,10 @@ function drawCalendar(staff, appts) {
   html += '</tbody></table>';
   box.innerHTML = html;
 
-  var lg = '<i style="background:#1677ff"></i>点击彩色块处理预约<i style="background:#f4f5f7;border:1px solid #e5e7eb"></i>点击空白时段新建';
+  var lg = '<i style="background:#1677ff"></i>已预约<i style="background:#f59e0b"></i>已签到' +
+    '<i style="background:#7c3aed"></i>服务中<i style="background:#dc2626"></i>待付款' +
+    '<i style="background:#16a34a"></i>已付款<i style="background:#9ca3af"></i>已取消' +
+    '<span style="float:right">点色块看详情并推进一步，点空白时段新建预约</span>';
   if (byId('calLegend')) { byId('calLegend').innerHTML = lg; }
 }
 
@@ -841,85 +851,182 @@ function roleName(r) {
   return m[r] || (r || '员工');
 }
 
+var APP_STATUS_COLORS = {
+  booked: { bg: '#f5f9ff', bd: '#1677ff' },
+  checked_in: { bg: '#fffdf5', bd: '#f59e0b' },
+  in_service: { bg: '#faf8ff', bd: '#7c3aed' },
+  pending_payment: { bg: '#fff7f7', bd: '#dc2626' },
+  paid: { bg: '#f6fdf9', bd: '#16a34a' },
+  cancelled: { bg: '#f7f7f8', bd: '#9ca3af' }
+};
+var APP_STEPS = [['已预约', 'booked'], ['已签到', 'checked_in'], ['服务中', 'in_service'], ['待付款', 'pending_payment'], ['已付款', 'paid']];
+
+function apptOps(a) {
+  var ops = '';
+  if (a.status === 'booked') {
+    ops += '<button type="button" class="btn btn-sm" onclick="apptAction(' + a.id + ',\'checkin\')">签到</button>';
+  } else if (a.status === 'checked_in') {
+    ops += '<button type="button" class="btn btn-sm" onclick="apptAction(' + a.id + ',\'start\')">开始</button>';
+  } else if (a.status === 'in_service') {
+    ops += '<button type="button" class="btn btn-sm btn-primary" onclick="apptAction(' + a.id + ',\'complete\')">完成</button>';
+  } else if (a.status === 'pending_payment' && a.sales_order_id) {
+    ops += '<button type="button" class="btn btn-sm btn-primary" onclick="openPayFor(' + a.sales_order_id + ')">收款</button>';
+  }
+  return ops;
+}
+
+function appStatusText(st) {
+  var m = { booked: '已预约', checked_in: '已签到', in_service: '服务中', pending_payment: '待付款',
+    paid: '已付款', completed: '服务完成', cancelled: '已取消' };
+  return m[st] || st || '-';
+}
+function appStatusRank(st) {
+  for (var i = 0; i < APP_STEPS.length; i++) { if (APP_STEPS[i][1] === st) { return i; } }
+  return st === 'completed' ? 3 : -1;
+}
+function apptStepsHtml(st) {
+  var cur = appStatusRank(st);
+  var html = '<div class="steps">';
+  for (var i = 0; i < APP_STEPS.length; i++) {
+    var cls = 'step';
+    if (cur >= 0 && i < cur) { cls += ' done'; }
+    if (cur >= 0 && i === cur) { cls += ' cur'; }
+    html += '<div class="' + cls + '"><i></i><b>' + APP_STEPS[i][0] + '</b></div>';
+  }
+  return html + '</div>';
+}
+
 function openApptModal(id) {
   var a = null;
   for (var i = 0; i < state.calAppts.length; i++) {
     if (Number(state.calAppts[i].id) === Number(id)) { a = state.calAppts[i]; break; }
   }
   if (!a) { return; }
+  var total = Number(a.total_cents || 0), paid = Number(a.paid_cents || 0), due = total - paid;
   var body = '<div class="kv"><span>会员</span><b>' + esc(a.member_name || '散客') + '</b></div>' +
     '<div class="kv"><span>项目</span><b>' + esc(a.service_name || '-') + '</b></div>' +
     '<div class="kv"><span>技师</span><b>' + esc(a.staff_name || '-') + '</b></div>' +
-    '<div class="kv"><span>时间</span><b>' + esc(hhmm(a.start_at) + ' - ' + hhmm(a.end_at)) + '</b></div>' +
-    '<div class="kv"><span>状态</span><b>' + statusTag(a.status) + '</b></div>' +
-    (a.notes ? '<div class="kv"><span>备注</span><b>' + esc(a.notes) + '</b></div>' : '');
+    '<div class="kv"><span>时间</span><b>' + esc(hhmm(a.start_at) + ' - ' + hhmm(a.end_at)) + '</b></div>';
+  if (a.status === 'cancelled') {
+    body += '<div class="kv"><span>状态</span><b>' + statusTag(a.status) + '</b></div>';
+  } else {
+    body += apptStepsHtml(a.status);
+    if (total > 0) {
+      body += '<div class="money-box"><div class="money-line">应收<b>' + fmtMoney(total) + '</b></div>' +
+        (paid > 0 ? '<div class="money-line">已收<b class="green">' + fmtMoney(paid) + '</b></div>' : '') +
+        '<div class="money-total">待收<b>' + fmtMoney(due) + '</b></div></div>';
+    }
+  }
+  if (a.notes) { body += '<div class="kv"><span>备注</span><b>' + esc(a.notes) + '</b></div>'; }
+
   var foot = '';
-  if (a.status === 'booked') { foot += '<button type="button" class="btn" onclick="apptAction(' + a.id + ',\'checkin\')">签到</button>'; }
-  if (a.status === 'booked' || a.status === 'checked_in') { foot += '<button type="button" class="btn btn-primary" onclick="apptAction(' + a.id + ',\'complete\')">完成服务</button>'; }
-  if (a.status !== 'completed' && a.status !== 'cancelled') { foot += '<button type="button" class="btn btn-danger" onclick="apptAction(' + a.id + ',\'cancel\')">取消预约</button>'; }
+  if (a.status === 'booked') { foot += '<button type="button" class="btn btn-primary" onclick="apptAction(' + a.id + ',\'checkin\')">签到</button>'; }
+  if (a.status === 'checked_in') { foot += '<button type="button" class="btn btn-primary" onclick="apptAction(' + a.id + ',\'start\')">开始服务</button>'; }
+  if (a.status === 'in_service') { foot += '<button type="button" class="btn btn-primary" onclick="apptAction(' + a.id + ',\'complete\')">完成并结算</button>'; }
+  if (a.status === 'pending_payment' && a.sales_order_id) {
+    foot += '<button type="button" class="btn btn-primary" onclick="openPayFor(' + a.sales_order_id + ')">收款 ' + fmtMoney(due) + '</button>';
+  }
+  if (a.status !== 'cancelled' && a.status !== 'paid') {
+    foot += '<button type="button" class="btn btn-danger" onclick="apptAction(' + a.id + ',\'cancel\')">取消预约</button>';
+  }
   foot += '<button type="button" class="btn" onclick="closeModal()">关闭</button>';
   openModal('预约详情', body, foot);
 }
 
-function openNewAppt(staffId, timeStr) {
-  ensure('staff', function (staff) {
-    ensure('services', function (services) {
-      ensure('members', function (members) {
-        var staffOpts = '', i;
-        for (i = 0; i < staff.length; i++) {
-          staffOpts += '<option value="' + staff[i].id + '"' + (Number(staff[i].id) === Number(staffId) ? ' selected' : '') + '>' +
-            esc(staff[i].name) + ' · ' + esc(roleName(staff[i].role)) + '</option>';
-        }
-        var svcOpts = '';
-        for (i = 0; i < services.length; i++) {
-          svcOpts += '<option value="' + services[i].id + '">' + esc(services[i].name) + ' · ' + fmtMoney(services[i].price_cents) + '</option>';
-        }
-        var memOpts = '<option value="0">散客（无会员）</option>';
-        for (i = 0; i < members.length; i++) {
-          memOpts += '<option value="' + members[i].id + '">' + esc(members[i].name) + ' ' + esc(members[i].phone || '') + '</option>';
-        }
-        var when = state.calDate + ' ' + (timeStr || '10:00');
-        var body =
-          '<div class="f-row"><label>技师</label><select id="apStaff">' + (staffOpts || '<option value="">请先添加员工</option>') + '</select></div>' +
-          '<div class="f-row"><label>服务项目</label><select id="apItem">' + (svcOpts || '<option value="">请先添加服务项目</option>') + '</select></div>' +
-          '<div class="f-2"><div class="c l"><div class="f-row"><label>开始时间</label><input type="text" id="apWhen" value="' + esc(when) + '"></div></div>' +
-          '<div class="c"><div class="f-row"><label>会员（可选）</label><select id="apMember">' + memOpts + '</select></div></div></div>' +
-          '<div class="f-row"><label>备注</label><input type="text" id="apNotes" placeholder="例如：老客，指定上次的造型"></div>' +
-          '<div class="tip" style="font-size:11px;color:#9ca3af">时间格式 2026-12-08 14:30。同一技师同一时段不接受重复预约。</div>' +
-          '<div id="apMsg" class="msg"></div>';
-        openModal('新建预约', body, '<button type="button" class="btn" onclick="closeModal()">取消</button>' +
-          '<button type="button" class="btn btn-primary" onclick="saveAppt()">确认预约</button>');
-      });
-    });
-  });
-}
-
-function saveAppt() {
-  var staffId = Number(byId('apStaff').value);
-  var itemId = Number(byId('apItem').value);
-  var rfc = toRFC3339(byId('apWhen').value);
-  if (!staffId || !itemId) { byId('apMsg').innerHTML = '<span class="bad">请选择技师和服务项目</span>'; return; }
-  if (!rfc) { byId('apMsg').innerHTML = '<span class="bad">时间格式应为 2026-12-08 14:30</span>'; return; }
-  var payload = {
-    staff_id: staffId, service_item_id: itemId, start_at: rfc,
-    member_id: Number(byId('apMember').value) || 0, notes: byId('apNotes').value
-  };
-  api('/api/appointments', 'POST', payload, function () {
-    closeModal();
-    toast('预约已创建');
-    state.calDate = dateOf(rfc);
-    if (currentTab === 'appointments') { loadCalendar(); } else { loadDashAppts(); }
-  }, function (msg) {
-    byId('apMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
-  });
-}
-
 function apptAction(id, action) {
-  api('/api/appointments/' + id, 'POST', { action: action }, function () {
+  if (action === 'cancel' && !window.confirm('确定取消这个预约？取消后需要重新建单。')) { return; }
+  api('/api/appointments/' + id, 'POST', { action: action }, function (res) {
+    if (action === 'complete') {
+      if (res.sales_order_id) { openPayFor(res.sales_order_id); } else { closeModal(); refreshApptViews(); }
+      return;
+    }
     closeModal();
-    toast(action === 'checkin' ? '已签到' : (action === 'complete' ? '已完成并生成服务单' : '预约已取消'));
-    if (currentTab === 'appointments') { loadCalendar(); } else { loadDashAppts(); }
+    var txt = { checkin: '已签到', start: '已开始服务', cancel: '预约已取消' };
+    toast(txt[action] || '已更新');
+    refreshApptViews();
   }, function (msg) { toast(msg, true); });
+}
+
+function refreshApptViews() {
+  if (currentTab === 'appointments') { loadCalendar(); }
+  else if (currentTab === 'dashboard') { go('dashboard'); }
+  else if (currentTab === 'cashier') { go('cashier'); }
+  else { reloadCurrent(); }
+  refreshChip();
+}
+
+/* ---------- 收款弹窗：预约完成、待收队列、日历都走这里 ---------- */
+function openPayFor(orderId) {
+  if (!orderId) { toast('没有可收款的订单', true); return; }
+  api('/api/orders/' + orderId, 'GET', null, function (res) {
+    var o = res.order || {};
+    var items = res.items || [];
+    var total = Number(o.total_cents || 0), paid = Number(o.paid_cents || 0), due = total - paid;
+    if (due <= 0) { closeModal(); toast('该单已结清'); refreshApptViews(); return; }
+    var body = '<div class="pay-line">单号<b>' + esc(o.order_no || orderId) + '</b></div>' +
+      '<div class="pay-line">会员<b>' + esc(o.member_name || '散客') + '</b></div>';
+    for (var i = 0; i < items.length; i++) {
+      body += '<div class="pay-line">' + esc(items[i].name_snapshot || '项目') + ' × ' + esc(items[i].qty) +
+        '<b>' + fmtMoney(items[i].amount_cents) + '</b></div>';
+    }
+    body += '<div class="money-box"><div class="money-line">原价<b>' + fmtMoney(o.subtotal_cents) + '</b></div>' +
+      '<div class="money-line">会员优惠<b class="green">-' + fmtMoney(o.discount_cents) + '</b></div>' +
+      (paid > 0 ? '<div class="money-line">已收<b class="green">' + fmtMoney(paid) + '</b></div>' : '') +
+      '<div class="money-total">待收<b>' + fmtMoney(due) + '</b></div></div>' +
+      '<div class="f-row" style="margin-bottom:6px"><label>收款方式</label></div>' +
+      '<div class="pay-opts" id="payOpts">' +
+      '<div class="pay-opt"><div class="on" data-m="cash" onclick="pickPay(this)">现金</div></div>' +
+      '<div class="pay-opt"><div data-m="card" onclick="pickPay(this)">刷卡</div></div>' +
+      '<div class="pay-opt"><div data-m="other" onclick="pickPay(this)">其他线下</div></div></div>' +
+      '<div class="tip">收了就变「已付款」，计入技师业绩和今日日结；不点收款直接关掉，这单留在「待收款」里，跨天也能收。</div>';
+    var foot = '<button type="button" class="btn" onclick="closeModal()">挂账，稍后收</button>' +
+      '<button type="button" class="btn btn-primary" onclick="submitPay(' + orderId + ',' + due + ')">确认收款 ' + fmtMoney(due) + '</button>';
+    openModal('收款', body, foot);
+  }, function (msg) { toast(msg, true); });
+}
+
+function pickPay(el) {
+  var box = byId('payOpts');
+  if (!box) { return; }
+  var all = box.getElementsByTagName('div');
+  for (var i = 0; i < all.length; i++) {
+    if (all[i].parentNode && all[i].parentNode.className === 'pay-opt') { all[i].className = ''; }
+  }
+  el.className = 'on';
+  state.payMethod = el.getAttribute('data-m') || 'cash';
+}
+
+function submitPay(orderId, amount) {
+  var method = state.payMethod || 'cash';
+  api('/api/payments', 'POST', { order_id: orderId, amount_cents: amount, method: method }, function () {
+    closeModal();
+    toast('收款成功 ' + fmtMoney(amount));
+    refreshApptViews();
+  }, function (msg) { toast(msg, true); });
+}
+
+/* ---------- 收银台待收款队列 ---------- */
+function loadPendingOrders() {
+  var box = byId('pendingBar');
+  if (!box) { return; }
+  api('/api/orders/pending', 'GET', null, function (res) {
+    var list = res.items || [];
+    if (!list.length) { box.innerHTML = ''; return; }
+    var sum = 0, rows = '';
+    for (var i = 0; i < list.length; i++) {
+      var o = list[i];
+      var due = Number(o.total_cents || 0) - Number(o.paid_cents || 0);
+      sum += due;
+      rows += '<div class="pending-item"><div class="who">' + esc(o.member_name || '散客') +
+        '<span>' + esc(o.staff_name || '未关联技师') + '</span></div>' +
+        '<div class="desc">' + esc(o.service_name || '服务项目') + '<em>' + esc(fmtDateTime(o.created_at)) + ' 开单</em></div>' +
+        '<button type="button" class="btn btn-sm btn-primary" onclick="openPayFor(' + o.id + ')">收款</button>' +
+        '<span class="amt">' + fmtMoney(due) + '</span></div>';
+    }
+    box.innerHTML = '<div class="pending-bar"><div class="pending-head"><b>待收款 ' + list.length + ' 单</b>' +
+      '<span class="amt">' + fmtMoney(sum) + '</span>' +
+      '<span class="hint">服务完成未收款，先收哪单都行</span></div>' + rows + '</div>';
+  }, function () { box.innerHTML = ''; });
 }
 
 /* ==================== 会员 ==================== */
@@ -1202,7 +1309,7 @@ function deactivateService(id) {
 
 function renderServiceOrders() {
   var html = '<div class="page-head"><span class="page-title">服务单</span>' +
-    '<span class="page-desc">预约完成后自动生成，也可从今日预约手工生成</span>' +
+    '<span class="page-desc">开始服务时自动生成，也可从今日预约手工补录</span>' +
     '<div class="actions"><button type="button" class="btn btn-primary" onclick="openFromAppt()">从预约生成</button></div></div>';
   html += '<div class="panel"><div class="panel-body tight" id="soList">加载中…</div></div>';
   byId('content').innerHTML = html;
@@ -1241,11 +1348,11 @@ function soAction(id, action) {
 function openFromAppt() {
   api('/api/appointments?date=' + todayStr(), 'GET', null, function (res) {
     var items = res.items || [];
-    var body = '<p style="font-size:12px;color:#6b7280;margin-bottom:10px">只列出今日「已预约/已到店」的预约，生成后原预约记录保留。</p>';
+    var body = '<p style="font-size:12px;color:#6b7280;margin-bottom:10px">只列出今天还没开始服务、也还没有服务单的预约。正常流程下开始服务时会自动生成，这里用于补录。</p>';
     var any = false;
     for (var i = 0; i < items.length; i++) {
       var a = items[i];
-      if (a.status !== 'booked' && a.status !== 'checked_in') { continue; }
+      if (Number(a.service_order_id) > 0 || a.status === 'cancelled' || a.status === 'paid') { continue; }
       any = true;
       body += '<div class="kv" style="border-bottom:1px solid #f4f5f7;padding:8px 0"><span>' + esc(hhmm(a.start_at) + ' · ' + (a.member_name || '散客') + ' · ' + (a.service_name || '')) +
         '</span><b><button type="button" class="btn btn-sm" onclick="createSO(' + a.id + ')">生成服务单</button></b></div>';
@@ -1561,6 +1668,9 @@ function renderSettings() {
     '<div class="f-row"><label>联系电话</label><input type="text" id="shopPhoneInput" placeholder="选填"></div>' +
     '<button type="button" class="btn btn-primary" onclick="saveShop()">保存门店信息</button>' +
     '<div id="shopMsg" class="msg"></div></div></div>' +
+    '<div class="panel"><div class="panel-head"><span class="panel-title">员工账号</span>' +
+    '<span class="more" onclick="openUserModal()">+ 新增账号</span></div>' +
+    '<div class="panel-body tight" id="userList">加载中…</div></div>' +
     '<div class="panel"><div class="panel-head"><span class="panel-title">修改密码</span></div>' +
     '<div class="panel-body"><div class="f-row"><label>原密码</label><input type="password" id="pwdOld"></div>' +
     '<div class="f-row"><label>新密码</label><input type="password" id="pwdNew"></div>' +
@@ -1576,6 +1686,8 @@ function renderSettings() {
     '<div class="panel-body" id="sysInfo" style="font-size:12px;line-height:1.9;color:#374151">加载中…</div></div>' +
     '</div></div>';
   byId('content').innerHTML = html;
+
+  loadUsers();
 
   api('/api/shop', 'GET', null, function (res) {
     if (!byId('shopNameInput')) { return; }
@@ -1633,6 +1745,73 @@ function saveShop() {
   }, function (msg) {
     byId('shopMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
   });
+}
+
+var ROLE_NAMES = { admin: '店长（全部权限）', front_desk: '前台', stylist: '技师', cashier: '收银', maintainer: '维护' };
+
+function loadUsers() {
+  var box = byId('userList');
+  if (!box) { return; }
+  api('/api/users', 'GET', null, function (res) {
+    var list = res.items || [];
+    var html = tableHtml(list, [
+      ['username', '用户名'], ['display_name', '姓名'],
+      ['role', '角色', null, function (v) { return esc(ROLE_NAMES[v] || v); }],
+      ['active', '状态', null, function (v) { return Number(v) ? '<span class="tag tag-green">启用</span>' : '<span class="tag tag-gray">已停用</span>'; }],
+      ['created_at', '创建时间', null, function (v) { return esc(fmtDateTime(v)); }]
+    ], function (row) {
+      var btn = '<button type="button" class="btn btn-sm" onclick="resetUserPwd(' + row.id + ')">改密码</button> ';
+      if (Number(row.id) === Number(currentUser.id)) { return btn; }
+      btn += Number(row.active) ?
+        '<button type="button" class="btn btn-sm btn-danger" onclick="toggleUser(' + row.id + ',0)">停用</button>' :
+        '<button type="button" class="btn btn-sm" onclick="toggleUser(' + row.id + ',1)">启用</button>';
+      return btn;
+    });
+    box.innerHTML = html || '<div class="empty">还没有账号</div>';
+  }, function (msg) { box.innerHTML = '<div class="empty">' + esc(msg) + '</div>'; });
+}
+
+function openUserModal() {
+  var sel = '';
+  for (var k in ROLE_NAMES) { if (ROLE_NAMES.hasOwnProperty(k)) { sel += '<option value="' + k + '">' + ROLE_NAMES[k] + '</option>'; } }
+  var body = '<div class="f-row"><label>用户名（登录用，3-20 位字母数字下划线）</label><input type="text" id="nuName" autocomplete="off"></div>' +
+    '<div class="f-row"><label>姓名（显示在右上角）</label><input type="text" id="nuDisplay" autocomplete="off"></div>' +
+    '<div class="f-row"><label>初始密码（至少 6 位）</label><input type="password" id="nuPwd" autocomplete="off"></div>' +
+    '<div class="f-row"><label>角色</label><select id="nuRole">' + sel + '</select></div>' +
+    '<div class="tip">角色决定能做什么：前台可开单收款、技师只能做单和签到、收银只能收钱、维护只看报表和备份。建好后把用户名和密码当面交给员工。</div>';
+  openModal('新增账号', body, '<button type="button" class="btn" onclick="closeModal()">取消</button>' +
+    '<button type="button" class="btn btn-primary" onclick="submitUser()">创建账号</button>');
+}
+
+function submitUser() {
+  var body = {
+    username: (byId('nuName').value || '').replace(/^\s+|\s+$/g, ''),
+    display_name: (byId('nuDisplay').value || '').replace(/^\s+|\s+$/g, ''),
+    password: byId('nuPwd').value || '',
+    role: byId('nuRole').value
+  };
+  if (!body.username) { toast('请填用户名', true); return; }
+  if (body.password.length < 6) { toast('密码至少 6 位', true); return; }
+  api('/api/users', 'POST', body, function () {
+    closeModal();
+    toast('账号已创建，可以登录了');
+    loadUsers();
+  }, function (msg) { toast(msg, true); });
+}
+
+function resetUserPwd(id) {
+  var pwd = window.prompt('输入新密码（至少 6 位）。保存后该账号的登录状态会立即失效。', '');
+  if (!pwd) { return; }
+  api('/api/users/' + id, 'POST', { action: 'reset_password', password: pwd }, function () {
+    toast('密码已重置');
+  }, function (msg) { toast(msg, true); });
+}
+
+function toggleUser(id, active) {
+  api('/api/users/' + id, 'POST', { action: 'toggle', active: active }, function () {
+    toast(active ? '账号已启用' : '账号已停用');
+    loadUsers();
+  }, function (msg) { toast(msg, true); });
 }
 
 function checkUpdate() {
