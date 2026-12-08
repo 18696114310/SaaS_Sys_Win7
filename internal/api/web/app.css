@@ -5,6 +5,13 @@ body { font-family: "Microsoft YaHei", Tahoma, Arial, sans-serif; font-size: 13p
 a { color: #1677ff; text-decoration: none; cursor: pointer; }
 a:hover { text-decoration: underline; }
 
+/* ---------- 启动遮罩 ---------- */
+/* 用与登录页同一底色，刷新时不会出现「白底→深色」或「登录页闪一下」的跳变。 */
+.boot-wrap { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: #0b1f33; z-index: 3000; display: table; width: 100%; height: 100%; }
+.boot-cell { display: table-cell; vertical-align: middle; text-align: center; }
+.boot-mark { display: inline-block; width: 46px; height: 46px; line-height: 46px; text-align: center; border-radius: 11px; background: #1677ff; color: #fff; font-size: 21px; font-weight: 700; }
+.boot-txt { margin-top: 12px; font-size: 13px; color: #9fb3c8; }
+
 /* ---------- 登录页 ---------- */
 .login-wrap { position: fixed; left: 0; top: 0; right: 0; bottom: 0; background: #0b1f33; background: -webkit-linear-gradient(135deg, #0b1f33, #164268); background: linear-gradient(135deg, #0b1f33, #164268); overflow: auto; }
 .login-box { width: 372px; margin: 96px auto 40px; background: #fff; padding: 30px 30px 24px; border-radius: 10px; box-shadow: 0 10px 40px rgba(0, 0, 0, .38); }
@@ -33,7 +40,15 @@ a:hover { text-decoration: underline; }
 .menu-group { padding: 9px 16px 4px; font-size: 11px; color: #55677c; letter-spacing: 1px; }
 /* 菜单独立滚动：顶部 60 是 logo，底部 40 是页脚，其余全给菜单。
    这样菜单再多也只在中间滚动，不会被页脚盖住最后几项。 */
-#nav { position: absolute; left: 0; right: 0; top: 60px; bottom: 40px; overflow-y: auto; overflow-x: hidden; }
+#nav { position: absolute; left: 0; right: 0; top: 60px; bottom: 40px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #2c4a68 #001529; -ms-overflow-style: -ms-autohiding-scrollbar; }
+/* 深色侧栏上的滚动条：默认那条浅灰色太扎眼，换成贴着背景的细窄灰蓝；
+   另外留 4px 右内边距，滚动条出现时不会把菜单文字挤到贴边。 */
+#nav::-webkit-scrollbar { width: 8px; height: 8px; }
+#nav::-webkit-scrollbar-track { background: #001529; }
+#nav::-webkit-scrollbar-thumb { background: #2c4a68; border-radius: 4px; border: 1px solid #001529; }
+#nav::-webkit-scrollbar-thumb:hover { background: #3d6285; }
+#nav::-webkit-scrollbar-corner { background: #001529; }
+#nav .menu-item:last-child { margin-bottom: 6px; }
 .menu-item { display: block; height: 36px; line-height: 36px; padding: 0 16px; color: #bfc8d4; font-size: 13px; cursor: pointer; border-left: 3px solid transparent; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu-item:hover { background: rgba(255, 255, 255, .06); color: #fff; text-decoration: none; }
 .menu-item.active { background: #1677ff; color: #fff; font-weight: 600; border-left-color: #7cc0ff; }
@@ -135,11 +150,19 @@ th.act, td.act { padding-left: 22px; white-space: nowrap; }
 .bad { color: #b91c1c; }
 
 /* ---------- 工作台：时间轴（table 布局，IE11 兼容） ---------- */
-.timeline { padding: 6px 16px 10px; }
+/* 今日预约区高度由 syncDashLayout() 按右侧栏实测高度写死，内部滚动，
+   这样左边再长也不会把右边两块面板甩出一大截空白。 */
+.timeline { padding: 6px 16px 10px; overflow-y: auto; overflow-x: hidden; scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+.timeline::-webkit-scrollbar { width: 10px; }
+.timeline::-webkit-scrollbar-track { background: #fafbfc; }
+.timeline::-webkit-scrollbar-thumb { background: #d6dbe3; border-radius: 5px; border: 2px solid #fafbfc; }
+.timeline::-webkit-scrollbar-thumb:hover { background: #b9c2ce; }
+.timeline .empty { padding: 24px 10px; }
 .tl-item { display: table; width: 100%; border-bottom: 1px dashed #eef0f3; }
 .tl-item:last-child { border-bottom: none; }
 .tl-time { display: table-cell; width: 54px; vertical-align: top; padding: 9px 0; font-size: 13px; font-weight: 700; color: #374151; }
-.tl-info { display: table-cell; vertical-align: middle; padding: 9px 0; }
+.tl-info { display: table-cell; vertical-align: middle; padding: 9px 8px 9px 0; cursor: pointer; }
+.tl-info:hover .tl-name { color: #1677ff; }
 .tl-right { display: table-cell; width: 170px; vertical-align: middle; text-align: right; padding: 9px 0; }
 .tl-name { font-weight: 600; font-size: 13px; }
 .tl-meta { color: #9ca3af; font-size: 11px; margin-top: 2px; }

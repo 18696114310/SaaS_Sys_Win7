@@ -9,7 +9,15 @@
 </head>
 <body>
 
-<div id="login" class="login-wrap">
+<!-- 启动遮罩：F5 刷新时先盖住整页，等令牌验完再决定显示登录页还是主界面，避免闪一下登录页 -->
+<div id="boot" class="boot-wrap">
+  <div class="boot-cell">
+    <span class="boot-mark">店</span>
+    <div class="boot-txt">正在载入…</div>
+  </div>
+</div>
+
+<div id="login" class="login-wrap" style="display:none">
   <div class="login-box">
     <div class="login-logo">
       <span class="mark">店</span>

@@ -11,6 +11,7 @@
 - `internal/api/web/`：原生 HTML/CSS/ES5 静态页面，兼容 IE11 与旧版 Chrome。
 - `scripts/build.bat`：Win7 兼容构建（固定 Go 1.20、CGO 关闭）。
 - `scripts/install.bat` / `uninstall.bat` / `start.bat` / `stop.bat` / `firewall-add.bat`：现场运维脚本。
+- `scripts/reset-data.bat`：清空本机数据库重新开始（先备份到 `backups\reset-<时间>\`，默认账号恢复为 `admin` / `admin123`）。
 - `installer/nsis/SaaS_Sys_Win7.nsi`：NSIS 单安装包脚本。
 - `docs/win7-compatibility.md`：Win7 兼容、现场验收与故障处理说明。
 - `docs/开发假设_风险与阻塞记录.md`：本轮假设、风险、阻塞项和现场处理方案。

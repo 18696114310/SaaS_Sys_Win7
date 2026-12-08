@@ -139,12 +139,18 @@ function ensure(name, cb) {
 }
 function dropRef() { for (var i = 0; i < arguments.length; i++) { refs[arguments[i]] = null; } }
 
+function hideBoot() {
+  var b = byId('boot');
+  if (b) { b.style.display = 'none'; }
+}
 function showLogin(msg) {
+  hideBoot();
   byId('app').style.display = 'none';
   byId('login').style.display = 'block';
   byId('loginMsg').innerHTML = esc(msg || '');
 }
 function showApp() {
+  hideBoot();
   byId('login').style.display = 'none';
   byId('app').style.display = 'block';
   var name = currentUser.display_name || currentUser.username || '';
@@ -328,10 +334,10 @@ function renderDashboard() {
   html += '<div class="cards" id="kpiCards">' + kpiCard('今日收款', '—', '') + kpiCard('今日退款', '—', '') +
     kpiCard('订单数', '—', '') + kpiCard('净收入', '—', '') + '</div>';
   html += '<div class="grid2"><div class="col wide">' +
-    '<div class="panel"><div class="panel-head"><span class="panel-title">今日预约</span>' +
+    '<div class="panel" id="dashApptPanel"><div class="panel-head"><span class="panel-title">今日预约</span>' +
     '<a class="more" onclick="go(\'appointments\')">查看日历</a></div>' +
     '<div class="timeline" id="dashAppts">加载中…</div></div>' +
-    '</div><div class="col narrow">' +
+    '</div><div class="col narrow" id="dashRight">' +
     '<div class="panel"><div class="panel-head"><span class="panel-title">快捷操作</span></div>' +
     '<div class="panel-body"><div class="quick">' +
     quickItem('开单', '收银台', 'go(\'cashier\')') + quickItem('预约', '新建预约', 'openNewAppt()') +
@@ -349,7 +355,29 @@ function renderDashboard() {
   loadDashKpi();
   loadDashAppts();
   loadDashOrders();
+  // 数据回来之后再量一次，兜住字体/换行导致的细微高度变化。
+  setTimeout(syncDashLayout, 150);
 }
+
+/* 今日预约面板高度对齐右侧栏：拿右侧两块的底边减掉左侧面板顶边，
+   再扣掉面板标题栏(46)和上下内边距(16)，剩下的给列表自己滚。
+   窗口变化、数据先后返回都会重新量一次。 */
+function syncDashLayout() {
+  var panel = byId('dashApptPanel'), list = byId('dashAppts'), right = byId('dashRight');
+  if (!panel || !list || !right) { return; }
+  if (!right.getBoundingClientRect) { return; }
+  // 量右侧最后一块面板的底边：表格列自身的高度含子元素的下外边距，
+  // 直接用列底边会多算 14px，所以取最后一个子元素的边框底。
+  var last = right.lastElementChild || right.lastChild;
+  var pr = panel.getBoundingClientRect();
+  var rb = (last && last.getBoundingClientRect ? last.getBoundingClientRect().bottom : right.getBoundingClientRect().bottom);
+  // .timeline 是 border-box，自身内边距已经算在高度里，这里只扣面板的 2px 边框 + 46px 标题栏。
+  var h = Math.round(rb - pr.top - 48);
+  if (h < 200) { h = 200; }
+  list.style.height = h + 'px';
+}
+
+window.onresize = function () { if (currentTab === 'dashboard') { syncDashLayout(); } };
 
 function kpiCard(label, value, foot) {
   return '<div class="cell"><div class="card"><div class="card-label">' + esc(label) + '</div>' +
@@ -368,6 +396,7 @@ function loadDashKpi() {
       kpiCard('净收入', fmtMoney(res.net_cents), '客单价 ' + fmtMoney(avg));
     byId('kpiCards').innerHTML = html;
     renderStaffRank(res.staff_stats || []);
+    syncDashLayout();
   }, function (msg) {
     byId('kpiCards').innerHTML = '<div class="cell"><div class="card"><div class="card-label">数据读取失败</div>' +
       '<div class="card-value" style="font-size:14px">' + esc(msg) + '</div></div></div>';
@@ -396,22 +425,26 @@ function renderStaffRank(stats) {
 function loadDashAppts() {
   api('/api/appointments?date=' + todayStr(), 'GET', null, function (res) {
     var items = res.items || [];
+    // 存一份给 openApptModal 用：工作台上点开预约和日历里点开走同一个弹窗。
+    state.calAppts = items;
     if (!items.length) {
       byId('dashAppts').innerHTML = '<div class="empty">今天还没有预约</div>';
+      syncDashLayout();
       return;
     }
     var html = '';
     for (var i = 0; i < items.length; i++) {
       var a = items[i];
-      var ops = '';
-      ops = apptOps(a);
+      var ops = apptOps(a);
       html += '<div class="tl-item">' +
         '<div class="tl-time">' + esc(hhmm(a.start_at)) + '</div>' +
-        '<div class="tl-info"><div class="tl-name">' + esc(a.member_name || '散客') + ' · ' + esc(a.service_name || '未选项目') + '</div>' +
+        '<div class="tl-info" onclick="openApptModal(' + a.id + ')">' +
+        '<div class="tl-name">' + esc(a.member_name || '散客') + ' · ' + esc(a.service_name || '未选项目') + '</div>' +
         '<div class="tl-meta">' + esc(hhmm(a.start_at) + '-' + hhmm(a.end_at)) + ' · 技师 ' + esc(a.staff_name || '-') + '</div></div>' +
         '<div class="tl-right">' + statusTag(a.status) + ops + '</div></div>';
     }
     byId('dashAppts').innerHTML = html;
+    syncDashLayout();
   }, function (msg) {
     byId('dashAppts').innerHTML = '<div class="empty">' + esc(msg) + '</div>';
   });
@@ -459,6 +492,7 @@ function renderCashier() {
     '<div class="pay-line">会员优惠<b class="green" id="payDisc">-¥0.00</b></div>' +
     '<div class="f-row" style="margin-top:12px"><label>实收金额（元）</label><input type="text" id="payCash" value="" onkeyup="onCashInput()"></div>' +
     '<div class="pay-line">找零<b id="payChange">¥0.00</b></div>' +
+    '<div class="f-row"><label>服务员工（记进他名下，算他的业绩）</label><select id="staffSel"></select></div>' +
     '<div class="f-row"><label>收款方式</label><select id="payMethodSel">' +
     '<option value="cash">现金</option><option value="card">刷卡</option><option value="other">其他线下</option></select></div>' +
     '<button type="button" class="btn btn-primary btn-lg" id="payBtn" onclick="submitOrder()">开单并收款</button>' +
@@ -470,7 +504,22 @@ function renderCashier() {
   ensure('categories', function () { renderCatTabs(); });
   ensure('services', function () { renderSvcList(); });
   ensure('members', function () {});
+  ensure('staff', function (staff) { renderStaffSel(staff); });
   renderCart();
+}
+
+/* 开单时的服务员工下拉：店长/前台代客开单也能把业绩记到具体技师头上，
+   效果和该员工自己登录开单一样（服务单挂在他名下）。 */
+function renderStaffSel(list) {
+  var box = byId('staffSel');
+  if (!box) { return; }
+  var html = '<option value="0">不指定（记到「未关联员工」）</option>';
+  for (var i = 0; i < list.length; i++) {
+    html += '<option value="' + list[i].id + '">' + esc(list[i].name) + '（' + esc(roleName(list[i].role)) + '）</option>';
+  }
+  var keep = box.value;
+  box.innerHTML = html;
+  if (keep) { box.value = keep; }
 }
 
 function renderCatTabs() {
@@ -683,6 +732,7 @@ function submitOrder() {
   var payload = {
     items: items,
     member_id: chosenMember ? chosenMember.id : 0,
+    staff_id: (byId('staffSel') ? Number(byId('staffSel').value) : 0) || 0,
     idempotency_key: state.cartKey
   };
   var method = byId('payMethodSel').value;
@@ -723,6 +773,96 @@ function showReceipt(orderNo, total, cash, change) {
 }
 
 /* ==================== 预约日历 ==================== */
+
+/* ---------- 新建预约 ---------- */
+/* 半小时一档的起始时间下拉，09:00 - 21:00，够日常排班用；
+   需要更细的时间就在备注里写清楚，不必为了 15 分钟一档把列表拉得很长。 */
+var APPT_TIMES = (function () {
+  var a = [], m;
+  for (m = 9 * 60; m <= 21 * 60; m += 30) { a.push(pad2(Math.floor(m / 60)) + ':' + pad2(m % 60)); }
+  return a;
+})();
+var apptKey = '';
+
+function openNewAppt(staffId, timeStr, memberId) {
+  ensure('staff', function (staff) {
+    if (!staff.length) { toast('还没有员工，请先到「员工管理」添加技师', true); return; }
+    ensure('services', function (services) {
+      if (!services.length) { toast('还没有服务项目，请先到「服务项目」添加', true); return; }
+      ensure('members', function (members) {
+        var i, so = '', mo = '<option value="0">散客（不建档）</option>', to = '';
+        for (i = 0; i < services.length; i++) {
+          so += '<option value="' + services[i].id + '">' + esc(services[i].name) + ' · ' + esc(services[i].duration_min) + ' 分钟 · ' + fmtMoney(services[i].price_cents) + '</option>';
+        }
+        for (i = 0; i < staff.length; i++) {
+          to += '<option value="' + staff[i].id + '"' + (Number(staff[i].id) === Number(staffId) ? ' selected' : '') + '>' +
+            esc(staff[i].name) + '（' + esc(roleName(staff[i].role)) + '）</option>';
+        }
+        for (i = 0; i < members.length; i++) {
+          mo += '<option value="' + members[i].id + '"' + (Number(members[i].id) === Number(memberId) ? ' selected' : '') + '>' +
+            esc(members[i].name) + ' · ' + esc(members[i].phone || '无手机号') + '</option>';
+        }
+        var day = state.calDate || todayStr();
+        if (currentTab === 'dashboard') { day = todayStr(); }
+        var pick = timeStr || '10:00';
+        // 点的是列表外的时段（比如某天 08:30 的格子），就把它临时塞进下拉，
+        // 否则 select 会悄悄回落到第一项，时间对不上。
+        var opts = APPT_TIMES;
+        if (timeStr && !new RegExp('(^|,)' + timeStr + '(,|$)').test(APPT_TIMES.join(','))) {
+          opts = [timeStr].concat(APPT_TIMES);
+        }
+        var sel = '';
+        for (i = 0; i < opts.length; i++) {
+          sel += '<option value="' + opts[i] + '"' + (opts[i] === pick ? ' selected' : '') + '>' + opts[i] + '</option>';
+        }
+        var body = '<div class="f-row"><label>会员</label><select id="naMember">' + mo + '</select></div>' +
+          '<div class="f-row"><label>服务项目</label><select id="naService">' + so + '</select></div>' +
+          '<div class="f-row"><label>服务员工（决定这次预约记谁的业绩）</label><select id="naStaff">' + to + '</select></div>' +
+          '<div class="f-2"><div class="c l"><div class="f-row"><label>日期</label>' +
+          '<input type="text" id="naDate" value="' + esc(day) + '" placeholder="2026-12-08"></div></div>' +
+          '<div class="c"><div class="f-row"><label>开始时间</label><select id="naTime">' + sel + '</select></div></div></div>' +
+          '<div class="f-row"><label>备注</label><input type="text" id="naNotes" placeholder="例如：老客，只要修边"></div>' +
+          '<div class="tip">时长按服务项目自动算，结束时间由服务端生成。同一技师同一时段已有预约会直接拦下来，并告诉你撞了哪一单。</div>' +
+          '<div id="naMsg" class="msg"></div>';
+        apptKey = 'appt-' + new Date().getTime() + '-' + Math.floor(Math.random() * 1000000);
+        openModal('新建预约', body, '<button type="button" class="btn" onclick="closeModal()">取消</button>' +
+          '<button type="button" class="btn btn-primary" id="naBtn" onclick="saveAppt()">建预约</button>');
+      });
+    });
+  });
+}
+
+function saveAppt() {
+  var day = trim(byId('naDate').value).replace(/\//g, '-').replace(/\./g, '-');
+  if (!/^\d{4}-\d{1,2}-\d{1,2}$/.test(day)) {
+    byId('naMsg').innerHTML = '<span class="bad">日期要写成 2026-12-08 这种格式</span>';
+    return;
+  }
+  var start = toRFC3339(day + ' ' + byId('naTime').value);
+  if (!start) {
+    byId('naMsg').innerHTML = '<span class="bad">开始时间格式不对</span>';
+    return;
+  }
+  var btn = byId('naBtn');
+  btn.disabled = true;
+  byId('naMsg').innerHTML = '<span class="ok">正在建预约…</span>';
+  api('/api/appointments', 'POST', {
+    member_id: Number(byId('naMember').value) || 0,
+    staff_id: Number(byId('naStaff').value) || 0,
+    service_item_id: Number(byId('naService').value) || 0,
+    start_at: start,
+    notes: trim(byId('naNotes').value),
+    idempotency_key: apptKey
+  }, function () {
+    closeModal();
+    toast('预约已建好');
+    state.calDate = day;
+    refreshApptViews();
+  }, function (msg) {
+    btn.disabled = false;
+    byId('naMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
+  });
+}
 
 var CAL_COLORS = [
   { bg: '#eff6ff', bd: '#1677ff' }, { bg: '#f5f3ff', bd: '#7c3aed' }, { bg: '#ecfdf5', bd: '#16a34a' },
@@ -1105,7 +1245,7 @@ function cashierForMember(id) {
 }
 
 function openNewApptForMember(id) {
-  openNewAppt();
+  openNewAppt(0, '', id);
 }
 
 /* ==================== 会员等级 ==================== */
@@ -1684,6 +1824,13 @@ function renderSettings() {
     '</div><div class="col narrow">' +
     '<div class="panel"><div class="panel-head"><span class="panel-title">系统信息</span></div>' +
     '<div class="panel-body" id="sysInfo" style="font-size:12px;line-height:1.9;color:#374151">加载中…</div></div>' +
+    '<div class="panel"><div class="panel-head"><span class="panel-title">数据维护</span>' +
+    '<span class="hint">清空前自动备份</span></div>' +
+    '<div class="panel-body"><div class="tip" style="margin-top:0">试运行结束、换季重来、或者测试数据太乱时用。' +
+    '两种清空都会保留登录账号和门店设置，清空前会自动做一次备份。</div>' +
+    '<div style="margin-top:10px"><button type="button" class="btn btn-sm" onclick="resetData(\'business\')">清空业务单据</button>' +
+    '<button type="button" class="btn btn-sm btn-danger" onclick="resetData(\'factory\')" style="margin-left:8px">恢复出厂数据</button></div>' +
+    '<div id="resetMsg" class="msg"></div></div></div>' +
     '</div></div>';
   byId('content').innerHTML = html;
 
@@ -1748,6 +1895,27 @@ function saveShop() {
 }
 
 var ROLE_NAMES = { admin: '店长（全部权限）', front_desk: '前台', stylist: '技师', cashier: '收银', maintainer: '维护' };
+
+/* 清空数据：先在弹窗里说清楚删什么、留什么，再要求原样输入「清空数据」四个字，
+   最后服务端还会自己再核一遍口令、并且先备份再删。 */
+function resetData(scope) {
+  var txt = scope === 'factory'
+    ? '恢复出厂会清空：预约、服务单、订单、收款、退款、会员、员工、服务项目，并补回系统自带的会员等级和示例项目。'
+    : '清空业务单据会清空：预约、服务单、订单、收款、退款、操作日志、营业日记录；会员、员工、服务项目保留。';
+  var input = window.prompt(txt + '\n\n两种方式都保留登录账号和门店设置，清空前会自动备份。\n确认请原样输入：清空数据', '');
+  if (input === null) { return; }
+  if (trim(input) !== '清空数据') { toast('确认口令不对，已取消', true); return; }
+  api('/api/admin/reset', 'POST', { scope: scope, confirm: '清空数据' }, function (res) {
+    byId('resetMsg').innerHTML = '<span class="ok">已清空，备份文件：' + esc(res.backup) + '</span>';
+    toast('数据已清空，可以重新开始测试');
+    refs = { members: null, services: null, tiers: null, staff: null, categories: null };
+    cart = [];
+    chosenMember = null;
+    go('dashboard');
+  }, function (msg) {
+    byId('resetMsg').innerHTML = '<span class="bad">' + esc(msg) + '</span>';
+  });
+}
 
 function loadUsers() {
   var box = byId('userList');
@@ -1896,19 +2064,27 @@ function init() {
 
   var saved = '';
   try { saved = localStorage.getItem('w7_token') || ''; } catch (e) {}
-  if (saved) {
-    token = saved;
-    api('/api/status', 'GET', null, function () {
-      currentUser = { username: 'admin', display_name: '管理员', role: 'admin' };
-      showApp();
-    }, function () { showLogin(''); });
-  } else {
+  if (!saved) {
+    // 本地没令牌，没什么可等的，直接亮登录页（此时遮罩还没渲染完，感知不到闪）。
     showLogin('');
+    return;
   }
+  token = saved;
+  // 一次往返就够：/api/me 通得过说明令牌有效，顺带拿到服务端认的身份（账号页要用 currentUser.id 判断「不能停用自己」）。
+  // 401 时 api() 内部已经调 showLogin('登录已过期…')，这里不要再用空消息覆盖掉。
+  api('/api/me', 'GET', null, function (me) {
+    currentUser = me;
+    showApp();
+  }, function () {
+    if (byId('login').style.display === 'block') { hideBoot(); } else { showLogin(''); }
+  });
 }
 
+// DOM 一就绪就跑，不等图片/图标全部加载完（IE11 的 complete 会多等几百毫秒，遮罩会显得久）。
 if (document.readyState === 'loading') {
-  document.onreadystatechange = function () { if (document.readyState === 'complete') { init(); } };
+  document.onreadystatechange = function () {
+    if (document.readyState !== 'loading') { document.onreadystatechange = null; init(); }
+  };
 } else {
   init();
 }

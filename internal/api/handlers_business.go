@@ -472,12 +472,31 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request, u *User, r
 		subtotal += price * qty
 		total += amount
 	}
+	// 店长/前台代客开单时可以指定服务员工：生成一张没有预约的服务单挂在该员工名下，
+	// 后面的员工业绩、待收款队列都通过服务单取 staff_id，效果和员工自己登录开单一致。
+	staffID := getInt64(body, "staff_id")
+	serviceOrderID := getInt64(body, "service_order_id")
 	orderNo, _ := randomKey("")
 	var orderID int64
 	err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+		if serviceOrderID <= 0 && staffID > 0 {
+			if err := tx.QueryRow(`SELECT id FROM staff WHERE id=? AND active=1`, staffID).Scan(&staffID); err != nil {
+				return fmt.Errorf("指定的员工不存在或已停用")
+			}
+			res, err := tx.Exec(`INSERT INTO service_orders(appointment_id,staff_id,member_id,status,notes,started_at,completed_at,created_at,updated_at)
+				VALUES(NULL,?,?,?,?,?,?,?,?)`, staffID, nullableID(memberID), "completed",
+				"开单收银直接开单，指定服务员工", store.Now(), store.Now(), store.Now(), store.Now())
+			if err != nil {
+				return err
+			}
+			serviceOrderID, err = res.LastInsertId()
+			if err != nil {
+				return err
+			}
+		}
 		res, err := tx.Exec(`INSERT INTO sales_orders(order_no,member_id,service_order_id,status,subtotal_cents,discount_cents,total_cents,paid_cents,idempotency_key,created_by,created_at)
 			VALUES(?,?,?,?,?,?,?,0,?,?,?)`,
-			orderNo, nullableID(memberID), nullableID(getInt64(body, "service_order_id")), "open",
+			orderNo, nullableID(memberID), nullableID(serviceOrderID), "open",
 			subtotal, subtotal-total, total, idem, u.ID, store.Now())
 		if err != nil {
 			return err
@@ -503,8 +522,9 @@ func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request, u *User, r
 		writeError(w, http.StatusInternalServerError, "创建订单失败: "+err.Error())
 		return
 	}
-	s.audit(u, "create", "sales_order", orderID, fmt.Sprintf("total=%d discount_bp=%d", total, bp))
-	writeOK(w, map[string]interface{}{"id": orderID, "order_no": orderNo, "total_cents": total})
+	s.audit(u, "create", "sales_order", orderID, fmt.Sprintf("total=%d discount_bp=%d staff=%d", total, bp, staffID))
+	writeOK(w, map[string]interface{}{"id": orderID, "order_no": orderNo, "total_cents": total,
+		"staff_id": staffID, "service_order_id": serviceOrderID})
 }
 
 // handlePayments 线下收款登记：事务内更新支付和订单状态，重复幂等键不重复入账。

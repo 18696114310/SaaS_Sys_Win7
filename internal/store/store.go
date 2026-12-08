@@ -396,7 +396,12 @@ func (s *Store) migrate() error {
 	return nil
 }
 
+// Reseed 重新写入默认数据（会员等级、示例项目分类与项目）。
+// 只补缺失的行，不动已有数据，供「清空数据后重建」使用。
+func (s *Store) Reseed() error { return s.seed() }
+
 func (s *Store) seed() error {
+
 	return ExecTx(s.db, func(tx *sql.Tx) error {
 		for _, row := range [][3]interface{}{
 			{"普通会员", 10000, 1}, {"银卡会员", 9500, 1}, {"金卡会员", 9000, 1},
