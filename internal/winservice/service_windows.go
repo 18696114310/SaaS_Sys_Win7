@@ -1,3 +1,5 @@
+//go:build windows
+
 // Package winservice 封装 Windows 原生服务安装、卸载、启停与服务模式运行。
 // Win7 兼容要点：使用 Windows 7 自带的 sc.exe/net.exe 与 SCM API；不依赖 PowerShell 或 .NET。
 package winservice
