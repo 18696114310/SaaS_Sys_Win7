@@ -507,6 +507,10 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request, u *User, 
 	if !s.require(w, u, "report.read") {
 		return
 	}
+	if len(rest) > 0 && rest[0] == "range" {
+		s.handleReportRange(w, r)
+		return
+	}
 	date := r.URL.Query().Get("date")
 	start, end := s.dayRange(date)
 	var paidCents, refundCents int64
@@ -529,6 +533,123 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request, u *User, 
 		"refund_cents": refundCents,
 		"net_cents":    paidCents - refundCents,
 		"order_count":  orderCount,
+		"item_stats":   itemStats,
+		"staff_stats":  staffStats,
+	})
+}
+
+// handleReportRange 按营业日区间汇总，供历史收益查询使用。
+// start/end 均为营业日（YYYY-MM-DD）、闭区间，不传则默认最近 7 天。
+// 每天归属沿用配置的营业日切换点，口径与单日报表保持一致。
+func (s *Server) handleReportRange(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	endDay := strings.TrimSpace(q.Get("end"))
+	if endDay == "" {
+		endDay = s.cfg.BusinessDay(time.Now())
+	}
+	startDay := strings.TrimSpace(q.Get("start"))
+	if startDay == "" {
+		if t, err := time.ParseInLocation("2006-01-02", endDay, time.Local); err == nil {
+			startDay = t.AddDate(0, 0, -6).Format("2006-01-02")
+		}
+	}
+	startT, err := time.ParseInLocation("2006-01-02", startDay, time.Local)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "开始日期格式应为 YYYY-MM-DD")
+		return
+	}
+	endT, err := time.ParseInLocation("2006-01-02", endDay, time.Local)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "结束日期格式应为 YYYY-MM-DD")
+		return
+	}
+	if startT.After(endT) {
+		writeError(w, http.StatusBadRequest, "开始日期不能晚于结束日期")
+		return
+	}
+	if endT.Sub(startT) > 366*24*time.Hour {
+		writeError(w, http.StatusBadRequest, "单次查询跨度不能超过一年")
+		return
+	}
+
+	startAt, _ := s.dayRange(startDay)
+	_, endAt := s.dayRange(endDay)
+
+	type bucket struct{ paid, refund, orders int64 }
+	buckets := map[string]*bucket{}
+	days := make([]string, 0, 370)
+	for d := startT; !d.After(endT); d = d.AddDate(0, 0, 1) {
+		key := d.Format("2006-01-02")
+		buckets[key] = &bucket{}
+		days = append(days, key)
+	}
+
+	var paidCents, refundCents, orderCount int64
+	sum := func(query string, kind int) {
+		rows, err := s.store.DB().Query(query, startAt, endAt)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var created string
+			var amount int64
+			if err := rows.Scan(&created, &amount); err != nil {
+				continue
+			}
+			t, err := time.Parse(time.RFC3339, created)
+			if err != nil {
+				continue
+			}
+			b, ok := buckets[s.cfg.BusinessDay(t)]
+			if !ok {
+				continue
+			}
+			switch kind {
+			case 2:
+				b.orders++
+				orderCount++
+			case 1:
+				b.refund += amount
+				refundCents += amount
+			default:
+				b.paid += amount
+				paidCents += amount
+			}
+		}
+	}
+	sum(`SELECT created_at, amount_cents FROM payments WHERE created_at>=? AND created_at<?`, 0)
+	sum(`SELECT created_at, amount_cents FROM refunds WHERE created_at>=? AND created_at<?`, 1)
+	sum(`SELECT created_at, 1 FROM sales_orders WHERE created_at>=? AND created_at<?`, 2)
+
+	daily := make([]map[string]interface{}, 0, len(days))
+	for _, key := range days {
+		b := buckets[key]
+		daily = append(daily, map[string]interface{}{
+			"date":         key,
+			"paid_cents":   b.paid,
+			"refund_cents": b.refund,
+			"net_cents":    b.paid - b.refund,
+			"order_count":  b.orders,
+		})
+	}
+
+	itemStats, _ := queryMaps(s.store.DB(), `SELECT oi.name_snapshot AS name,SUM(oi.qty) AS qty,SUM(oi.amount_cents) AS amount_cents
+		FROM sales_order_items oi JOIN sales_orders o ON o.id=oi.order_id
+		WHERE o.created_at>=? AND o.created_at<? GROUP BY oi.name_snapshot ORDER BY amount_cents DESC`, startAt, endAt)
+	staffStats, _ := queryMaps(s.store.DB(), `SELECT st.name AS staff_name,COUNT(*) AS order_count,COALESCE(SUM(o.total_cents),0) AS amount_cents
+		FROM sales_orders o LEFT JOIN service_orders so ON so.id=o.service_order_id
+		LEFT JOIN staff st ON st.id=so.staff_id
+		WHERE o.created_at>=? AND o.created_at<? GROUP BY st.name ORDER BY amount_cents DESC`, startAt, endAt)
+
+	writeOK(w, map[string]interface{}{
+		"range_start":  startDay,
+		"range_end":    endDay,
+		"paid_cents":   paidCents,
+		"refund_cents": refundCents,
+		"net_cents":    paidCents - refundCents,
+		"order_count":  orderCount,
+		"daily":        daily,
 		"item_stats":   itemStats,
 		"staff_stats":  staffStats,
 	})

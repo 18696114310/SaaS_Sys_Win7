@@ -152,6 +152,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleRefunds(w, r, user, rest)
 	case "reports":
 		s.handleReports(w, r, user, rest)
+	case "shop":
+		s.handleShop(w, r, user)
 	case "backup":
 		s.handleBackup(w, r, user)
 	case "close-day":
@@ -420,9 +422,11 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, u *User) {
 		integrity = "error: " + err.Error()
 	}
 	backups, _ := s.store.ListBackups()
+	shop := s.shopInfo()
 	writeOK(w, map[string]interface{}{
 		"version":             s.cfg.Version,
-		"shop_id":             s.cfg.ShopID,
+		"shop_id":             shop["shop_id"],
+		"shop_name":           shop["shop_name"],
 		"address":             s.cfg.Addr,
 		"database":            s.cfg.DBPath,
 		"integrity":           integrity,
