@@ -154,6 +154,8 @@ func (s *Server) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleReports(w, r, user, rest)
 	case "shop":
 		s.handleShop(w, r, user)
+	case "users":
+		s.handleUsers(w, r, user, rest)
 	case "backup":
 		s.handleBackup(w, r, user)
 	case "close-day":
@@ -205,6 +207,11 @@ func (s *Server) tokenFromRequest(r *http.Request) string {
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// 接口数据一律不缓存：IE11 与旧版 Chrome 会对没有缓存头的 GET 做启发式缓存，
+	// 导致切换页面后仍显示上一次的列表数据。
+	w.Header().Set("Cache-Control", "no-store, no-cache, must-revalidate")
+	w.Header().Set("Pragma", "no-cache")
+	w.Header().Set("Expires", "0")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }

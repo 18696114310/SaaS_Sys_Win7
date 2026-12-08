@@ -14,6 +14,23 @@ import (
 )
 
 // handleAppointments 预约：服务端再次检查时间冲突与幂等。
+// 预约带出结算信息：状态、服务单、销售单与金额，界面据此判断「待付款/已付款」。
+const appointmentSelect = `SELECT a.id,a.member_id,m.name AS member_name,a.staff_id,st.name AS staff_name,
+	a.service_item_id,si.name AS service_name,si.duration_min,si.price_cents,
+	a.start_at,a.end_at,a.status,a.notes,
+	COALESCE(so.id,0) AS service_order_id,
+	COALESCE(o.id,0) AS sales_order_id,
+	COALESCE(o.total_cents,0) AS total_cents,
+	COALESCE(o.paid_cents,0) AS paid_cents,
+	COALESCE(t.discount_bp,10000) AS discount_bp
+	FROM appointments a
+	LEFT JOIN members m ON m.id=a.member_id
+	LEFT JOIN member_tiers t ON t.id=m.tier_id
+	LEFT JOIN staff st ON st.id=a.staff_id
+	LEFT JOIN service_items si ON si.id=a.service_item_id
+	LEFT JOIN service_orders so ON so.id=(SELECT id FROM service_orders WHERE appointment_id=a.id ORDER BY id DESC LIMIT 1)
+	LEFT JOIN sales_orders o ON o.id=(SELECT id FROM sales_orders WHERE service_order_id=so.id ORDER BY id DESC LIMIT 1)`
+
 func (s *Server) handleAppointments(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
 	if r.Method == http.MethodGet {
 		if !s.require(w, u, "appointment.read") {
@@ -22,22 +39,10 @@ func (s *Server) handleAppointments(w http.ResponseWriter, r *http.Request, u *U
 		date := r.URL.Query().Get("date")
 		if date != "" {
 			start, end := s.dayRange(date)
-			s.listOrError(w, `SELECT a.id,a.member_id,m.name AS member_name,a.staff_id,st.name AS staff_name,
-				a.service_item_id,si.name AS service_name,a.start_at,a.end_at,a.status,a.notes
-				FROM appointments a
-				LEFT JOIN members m ON m.id=a.member_id
-				LEFT JOIN staff st ON st.id=a.staff_id
-				LEFT JOIN service_items si ON si.id=a.service_item_id
-				WHERE a.start_at>=? AND a.start_at<? ORDER BY a.start_at`, start, end)
+			s.listOrError(w, appointmentSelect+` WHERE a.start_at>=? AND a.start_at<? ORDER BY a.start_at`, start, end)
 			return
 		}
-		s.listOrError(w, `SELECT a.id,a.member_id,m.name AS member_name,a.staff_id,st.name AS staff_name,
-			a.service_item_id,si.name AS service_name,a.start_at,a.end_at,a.status,a.notes
-			FROM appointments a
-			LEFT JOIN members m ON m.id=a.member_id
-			LEFT JOIN staff st ON st.id=a.staff_id
-			LEFT JOIN service_items si ON si.id=a.service_item_id
-			ORDER BY a.start_at DESC LIMIT 200`)
+		s.listOrError(w, appointmentSelect+` ORDER BY a.start_at DESC LIMIT 200`)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -117,38 +122,168 @@ func (s *Server) appointmentAction(w http.ResponseWriter, r *http.Request, u *Us
 	}
 	action := getString(body, "action")
 	switch action {
-	case "checkin", "cancel", "complete":
+	case "checkin", "start", "complete", "cancel":
 	default:
-		writeError(w, http.StatusBadRequest, "action 只能是 checkin/cancel/complete")
+		writeError(w, http.StatusBadRequest, "action 只能是 checkin/start/complete/cancel")
 		return
 	}
-	status := map[string]string{"checkin": "checked_in", "cancel": "cancelled", "complete": "completed"}[action]
-	if _, err := s.store.DB().Exec(`UPDATE appointments SET status=?,updated_at=? WHERE id=?`, status, store.Now(), id); err != nil {
+
+	var curStatus string
+	var staffID, memberID, itemID, price, discountBp int64
+	var memberName, serviceName string
+	err := s.store.DB().QueryRow(`SELECT a.status,COALESCE(a.staff_id,0),COALESCE(a.member_id,0),COALESCE(a.service_item_id,0),
+		COALESCE(m.name,''),COALESCE(si.name,''),COALESCE(si.price_cents,0),COALESCE(t.discount_bp,10000)
+		FROM appointments a
+		LEFT JOIN members m ON m.id=a.member_id
+		LEFT JOIN member_tiers t ON t.id=m.tier_id
+		LEFT JOIN service_items si ON si.id=a.service_item_id
+		WHERE a.id=?`, id).Scan(&curStatus, &staffID, &memberID, &itemID, &memberName, &serviceName, &price, &discountBp)
+	if err == sql.ErrNoRows {
+		writeError(w, http.StatusNotFound, "预约不存在")
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var serviceOrderID int64
-	if action == "complete" {
-		var appointmentID, staffID, memberID int64
-		if err := s.store.DB().QueryRow(`SELECT id,staff_id,COALESCE(member_id,0) FROM appointments WHERE id=?`, id).Scan(&appointmentID, &staffID, &memberID); err == nil {
-			var exists int64
-			err = s.store.DB().QueryRow(`SELECT id FROM service_orders WHERE appointment_id=?`, id).Scan(&exists)
-			if err == sql.ErrNoRows {
-				res, e := s.store.DB().Exec(`INSERT INTO service_orders(appointment_id,staff_id,member_id,status,notes,created_at) VALUES(?,?,?,?,?,?)`,
-					id, staffID, nullableID(memberID), "completed", "预约完成后自动生成", store.Now())
-				if e == nil {
-					serviceOrderID, _ = res.LastInsertId()
-				} else {
-					s.logError("从预约生成服务单失败: %v", e)
+	if curStatus == "cancelled" {
+		writeError(w, http.StatusConflict, "预约已取消，不能再改状态")
+		return
+	}
+	if curStatus == "paid" {
+		writeError(w, http.StatusConflict, "该预约已付款结清")
+		return
+	}
+
+	switch action {
+	case "checkin":
+		if curStatus != "booked" && curStatus != "checked_in" {
+			writeError(w, http.StatusConflict, "只有「已预约」的预约可以签到")
+			return
+		}
+		if _, err := s.store.DB().Exec(`UPDATE appointments SET status='checked_in',updated_at=? WHERE id=?`, store.Now(), id); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.audit(u, "checkin", "appointment", id, "")
+		writeOK(w, map[string]interface{}{"status": "checked_in"})
+
+	case "start":
+		if curStatus == "in_service" {
+			writeOK(w, map[string]interface{}{"status": "in_service", "already_exists": true})
+			return
+		}
+		if curStatus != "booked" && curStatus != "checked_in" {
+			writeError(w, http.StatusConflict, "只有「已预约 / 已签到」的预约可以开始服务")
+			return
+		}
+		var serviceOrderID int64
+		err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE appointments SET status='in_service',updated_at=? WHERE id=?`, store.Now(), id); err != nil {
+				return err
+			}
+			if err := tx.QueryRow(`SELECT id FROM service_orders WHERE appointment_id=? ORDER BY id DESC LIMIT 1`, id).Scan(&serviceOrderID); err == nil {
+				_, err = tx.Exec(`UPDATE service_orders SET status='in_progress',started_at=COALESCE(started_at,?),updated_at=? WHERE id=?`, store.Now(), store.Now(), serviceOrderID)
+				return err
+			}
+			res, err := tx.Exec(`INSERT INTO service_orders(appointment_id,staff_id,member_id,status,notes,started_at,created_at,updated_at)
+				VALUES(?,?,?,?,?,?,?,?)`, id, nullableID(staffID), nullableID(memberID), "in_progress", "预约开始服务时自动生成", store.Now(), store.Now(), store.Now())
+			if err != nil {
+				return err
+			}
+			serviceOrderID, err = res.LastInsertId()
+			return err
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.audit(u, "start", "appointment", id, "")
+		writeOK(w, map[string]interface{}{"status": "in_service", "service_order_id": serviceOrderID})
+
+	case "complete":
+		// 完成服务 = 结服务单 + 生成销售单（待付款）。收款由 /api/payments 处理，
+		// 收满后自动把预约置为已付款。
+		amount := price * discountBp / 10000
+		var serviceOrderID, orderID, totalCents, paidCents int64
+		err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+			if err := tx.QueryRow(`SELECT id FROM service_orders WHERE appointment_id=? ORDER BY id DESC LIMIT 1`, id).Scan(&serviceOrderID); err == nil {
+				if _, err := tx.Exec(`UPDATE service_orders SET status='completed',completed_at=COALESCE(completed_at,?),updated_at=? WHERE id=?`, store.Now(), store.Now(), serviceOrderID); err != nil {
+					return err
+				}
+			} else {
+				res, err := tx.Exec(`INSERT INTO service_orders(appointment_id,staff_id,member_id,status,notes,started_at,completed_at,created_at,updated_at)
+					VALUES(?,?,?,?,?,?,?,?,?)`, id, nullableID(staffID), nullableID(memberID), "completed", "预约完成后自动生成",
+					store.Now(), store.Now(), store.Now(), store.Now())
+				if err != nil {
+					return err
+				}
+				serviceOrderID, err = res.LastInsertId()
+				if err != nil {
+					return err
 				}
 			}
+			if err := tx.QueryRow(`SELECT id,total_cents,paid_cents FROM sales_orders WHERE service_order_id=? ORDER BY id DESC LIMIT 1`, serviceOrderID).Scan(&orderID, &totalCents, &paidCents); err == nil {
+				// 已有销售单（重复点完成），直接复用
+				_, err = tx.Exec(`UPDATE appointments SET status='pending_payment',updated_at=? WHERE id=?`, store.Now(), id)
+				return err
+			} else if err != sql.ErrNoRows {
+				return err
+			}
+			orderNo, _ := randomKey("")
+			idem, _ := randomKey("appt-order")
+			res, err := tx.Exec(`INSERT INTO sales_orders(order_no,member_id,service_order_id,status,subtotal_cents,discount_cents,total_cents,paid_cents,idempotency_key,created_by,created_at)
+				VALUES(?,?,?,?,?,?,?,0,?,?,?)`, orderNo, nullableID(memberID), serviceOrderID, "open",
+				price, price-amount, amount, idem, u.ID, store.Now())
+			if err != nil {
+				return err
+			}
+			orderID, err = res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO sales_order_items(order_id,service_item_id,name_snapshot,unit_price_cents,qty,discount_bp,amount_cents)
+				VALUES(?,?,?,?,?,?,?)`, orderID, nullableID(itemID), serviceName, price, 1, discountBp, amount); err != nil {
+				return err
+			}
+			totalCents, paidCents = amount, 0
+			_, err = tx.Exec(`UPDATE appointments SET status='pending_payment',updated_at=? WHERE id=?`, store.Now(), id)
+			return err
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
+		s.audit(u, "complete", "appointment", id, fmt.Sprintf("order=%d total=%d", orderID, totalCents))
+		writeOK(w, map[string]interface{}{
+			"status": "pending_payment", "service_order_id": serviceOrderID,
+			"sales_order_id": orderID, "total_cents": totalCents, "paid_cents": paidCents,
+			"member_id": memberID, "member_name": memberName, "service_name": serviceName,
+			"discount_bp": discountBp, "unit_price_cents": price,
+		})
+
+	case "cancel":
+		err := store.ExecTx(s.store.DB(), func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`UPDATE appointments SET status='cancelled',updated_at=? WHERE id=?`, store.Now(), id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`UPDATE service_orders SET status='cancelled',updated_at=? WHERE appointment_id=? AND status<>'completed'`, store.Now(), id); err != nil {
+				return err
+			}
+			_, err := tx.Exec(`UPDATE sales_orders SET status='cancelled'
+				WHERE paid_cents=0 AND status IN ('open','partial')
+				AND service_order_id IN (SELECT id FROM service_orders WHERE appointment_id=?)`, id)
+			return err
+		})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.audit(u, "cancel", "appointment", id, "")
+		writeOK(w, map[string]interface{}{"status": "cancelled"})
 	}
-	s.audit(u, action, "appointment", id, "")
-	writeOK(w, map[string]interface{}{"service_order_id": serviceOrderID})
 }
 
-// handleServiceOrders 服务单：由预约生成或手工创建，可开始/完成。
 func (s *Server) handleServiceOrders(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
 	if r.Method == http.MethodGet {
 		if !s.require(w, u, "service_order.read") {
@@ -229,6 +364,22 @@ func (s *Server) handleServiceOrders(w http.ResponseWriter, r *http.Request, u *
 func (s *Server) handleOrders(w http.ResponseWriter, r *http.Request, u *User, rest []string) {
 	if r.Method == http.MethodGet {
 		if !s.require(w, u, "order.read") {
+			return
+		}
+		if len(rest) > 0 && rest[0] == "pending" {
+			// 待收款队列：已开单未收满的订单（服务完成后自动掉进来的）。
+			s.listOrError(w, `SELECT o.id,o.order_no,o.member_id,COALESCE(m.name,'') AS member_name,
+				o.total_cents,o.paid_cents,o.status,o.created_at,
+				COALESCE(st.name,'') AS staff_name,COALESCE(a.id,0) AS appointment_id,
+				COALESCE(si.name,'') AS service_name
+				FROM sales_orders o
+				LEFT JOIN members m ON m.id=o.member_id
+				LEFT JOIN service_orders so ON so.id=o.service_order_id
+				LEFT JOIN staff st ON st.id=so.staff_id
+				LEFT JOIN appointments a ON a.id=so.appointment_id
+				LEFT JOIN service_items si ON si.id=a.service_item_id
+				WHERE o.status IN ('open','partial') AND o.paid_cents < o.total_cents
+				ORDER BY o.id DESC LIMIT 100`)
 			return
 		}
 		if len(rest) > 0 {
@@ -423,8 +574,17 @@ func (s *Server) handlePayments(w http.ResponseWriter, r *http.Request, u *User,
 		if newPaid == total {
 			newStatus = "paid"
 		}
-		_, err = tx.Exec(`UPDATE sales_orders SET paid_cents=?,status=?,closed_at=CASE WHEN ?='paid' THEN ? ELSE closed_at END WHERE id=?`,
-			newPaid, newStatus, newStatus, store.Now(), orderID)
+		if _, err = tx.Exec(`UPDATE sales_orders SET paid_cents=?,status=?,closed_at=CASE WHEN ?='paid' THEN ? ELSE closed_at END WHERE id=?`,
+			newPaid, newStatus, newStatus, store.Now(), orderID); err != nil {
+			return err
+		}
+		if newStatus == "paid" {
+			// 收满后把来源预约置为已付款，日历上的红块才会变绿。
+			_, err = tx.Exec(`UPDATE appointments SET status='paid',updated_at=?
+				WHERE id IN (SELECT so.appointment_id FROM service_orders so
+					JOIN sales_orders o2 ON o2.service_order_id=so.id
+					WHERE o2.id=? AND so.appointment_id IS NOT NULL)`, store.Now(), orderID)
+		}
 		return err
 	})
 	if err != nil {

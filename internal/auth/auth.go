@@ -89,7 +89,7 @@ var rolePermissions = map[string]map[string]bool{
 		"appointment.read": true, "appointment.write": true,
 		"service_order.read": true, "service_order.write": true,
 		"order.read": true, "order.write": true,
-		"report.read": true, "system.read": true,
+		"payment.write": true, "report.read": true, "system.read": true,
 	},
 	"stylist": {
 		"member.read": true, "staff.read": true, "service.read": true,
