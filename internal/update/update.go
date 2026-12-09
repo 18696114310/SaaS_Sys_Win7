@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,8 +24,10 @@ import (
 )
 
 // apiBase 是 GitHub API 地址，测试中可替换为本地 httptest 服务。
-// 私有仓库必须走 API：网页下载地址会跨域名重定向，Go 会剥掉 Authorization 头；
-// API 的 asset 接口在带 token 访问后返回带签名的临时地址，不依赖请求头。
+// 走 API 而不是网页下载地址：网页地址会跨域名重定向，Go 会剥掉 Authorization 头；
+// API 的 asset 接口返回带签名的临时地址，不依赖请求头。
+// 仓库已是公开仓库，匿名即可读取；token 只在两种场景下还有用：
+// ① 匿名额度不够（每 IP 每小时 60 次）；② 公共源失效时回退到私有备份源。
 var apiBase = "https://api.github.com/repos/18696114310/SaaS_Sys_Win7/releases/"
 
 const (
@@ -55,11 +58,39 @@ func assetURL(rel *ghRelease, name string) (string, error) {
 	return "", fmt.Errorf("Release 中找不到附件 %s", name)
 }
 
-// latestRelease 带 token 获取最新 Release 的附件列表。
+// authError 表示 GitHub 明确拒绝了本次请求的凭据（401/403，且不是频率超限）。
+// 单独成类型，是为了支持"token 失效就退回匿名"——仓库已公开，匿名本来能读，
+// 不该因为门店机器上留着一张过期卡片，就把"检查更新"整个锁死。
+type authError struct {
+	status int
+	msg    string
+}
+
+func (e *authError) Error() string { return e.msg }
+
+// isAuthError 判断错误是否属于凭据被拒。
+func isAuthError(err error) bool {
+	var ae *authError
+	return errors.As(err, &ae)
+}
+
+// latestRelease 获取最新 Release 的附件列表。token 可为空。
+// token 不空但被拒时，自动退回匿名重试一次；两次都失败才报错。
 func latestRelease(token string) (*ghRelease, error) {
-	if strings.TrimSpace(token) == "" {
-		return nil, fmt.Errorf("未配置更新 token：请在数据目录放置 update-token.txt 或设置 SAAS_UPDATE_TOKEN")
+	rel, err := fetchRelease(token)
+	if err == nil {
+		return rel, nil
 	}
+	if strings.TrimSpace(token) != "" && isAuthError(err) {
+		if rel, e := fetchRelease(""); e == nil {
+			return rel, nil
+		}
+	}
+	return nil, err
+}
+
+// fetchRelease 用给定 token（可空）请求 latest release 并解析。
+func fetchRelease(token string) (*ghRelease, error) {
 	data, err := fetch(apiBase+"latest", token, acceptJSON, 1<<20)
 	if err != nil {
 		return nil, fmt.Errorf("拉取 Release 信息失败: %w", err)
@@ -130,6 +161,10 @@ func Download(m *Manifest, dataDir, token string) (string, error) {
 		return "", err
 	}
 	data, err := fetch(u, token, acceptOctet, maxSize)
+	if err != nil && strings.TrimSpace(token) != "" && isAuthError(err) {
+		// 与 latestRelease 一致：token 被拒时退回匿名下载。
+		data, err = fetch(u, "", acceptOctet, maxSize)
+	}
 	if err != nil {
 		return "", fmt.Errorf("下载新版本失败: %w", err)
 	}
@@ -281,7 +316,7 @@ func healthHost(addr string) string {
 	return net.JoinHostPort(host, port)
 }
 
-// fetch 带 token 请求 GitHub API。请求头不随跨域重定向传递，但 API 会返回签名下载地址。
+// fetch 请求 GitHub API。token 为空时不带 Authorization，即匿名请求（公开仓库可读）。
 func fetch(url, token, accept string, limit int64) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
@@ -289,8 +324,9 @@ func fetch(url, token, accept string, limit int64) ([]byte, error) {
 	}
 	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", "saas-sys-win7")
-	if t := strings.TrimSpace(token); t != "" {
-		req.Header.Set("Authorization", "Bearer "+t)
+	tok := strings.TrimSpace(token)
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	resp, err := client.Do(req)
@@ -298,11 +334,23 @@ func fetch(url, token, accept string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, fmt.Errorf("HTTP %d：token 无效或权限不足（需仓库 Contents 只读权限）", resp.StatusCode)
-	}
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	case http.StatusUnauthorized, http.StatusForbidden:
+		// 403 有两种含义，必须分清：匿名频率超限（换 token 或等待），
+		// 以及凭据被拒（token 过期/权限不足）。前者不该触发匿名重试。
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		if strings.Contains(strings.ToLower(string(body)), "rate limit") {
+			return nil, fmt.Errorf("HTTP %d：GitHub 访问频率超限（匿名每 IP 每小时 60 次），请稍后再试", resp.StatusCode)
+		}
+		if tok == "" {
+			return nil, fmt.Errorf("HTTP %d：仓库拒绝匿名访问，可能已改回私有：请配置 update-token.txt 或设置 SAAS_UPDATE_TOKEN", resp.StatusCode)
+		}
+		return nil, &authError{status: resp.StatusCode, msg: fmt.Sprintf("HTTP %d：token 无效或权限不足（需仓库 Contents 只读权限）", resp.StatusCode)}
+	case http.StatusNotFound:
+		return nil, fmt.Errorf("HTTP 404：仓库或 Release 不存在，请确认仓库地址（改名或转私有都会导致 404）")
+	default:
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit+1))
 }

@@ -108,9 +108,14 @@ func main() {
 		}
 	}
 	if cfg.UpdateToken == "" {
-		logger.Warn("未配置更新 token，网页端检查更新将提示未配置；本地业务不受影响")
+		// 仓库已公开：没有 token 也能检查更新，这里只提示状态，不再是故障。
+		if cfg.TokenStatus == config.TokenMissing {
+			logger.Info("未配置更新 token，将匿名访问公开仓库（每 IP 每小时 60 次），门店标识=%s", cfg.ShopID)
+		} else {
+			logger.Warn("更新 token %s，将改走匿名访问：%s", cfg.TokenStatus, cfg.TokenIssue())
+		}
 	} else {
-		logger.Info("已加载更新 token（来源不记录），门店标识=%s", cfg.ShopID)
+		logger.Info("已加载更新 token（来源=%s，内容不记录），门店标识=%s", cfg.TokenStatus, cfg.ShopID)
 	}
 
 	handler, err := api.New(st, cfg, logger)

@@ -5,6 +5,10 @@ cd /d "%~dp0"
 net session >nul 2>&1
 if errorlevel 1 (
   echo [ERROR] 请以管理员身份运行本脚本（右键 - 以管理员身份运行）。
+  echo.
+  echo         无法提权时的替代方案（普通用户即可执行）：
+  echo           1) 找到 token 后执行：setx SAAS_UPDATE_TOKEN 你的token
+  echo           2) 重新登录或重启程序，程序优先读取环境变量，不再依赖文件权限
   exit /b 1
 )
 
@@ -31,6 +35,19 @@ icacls "%TOKEN_FILE%" /inheritance:r /grant:r "*S-1-5-18:(R)" /grant:r "*S-1-5-3
 if errorlevel 1 (
   echo [ERROR] 权限设置失败。
   exit /b 1
+)
+
+echo.
+echo [INFO] 校验 Users 读权限是否真的落上（S-1-5-32-545）...
+set "HASUSERS="
+for /f "delims=" %%L in ('icacls "%TOKEN_FILE%" 2^>nul') do (
+  echo %%L | findstr /c:"S-1-5-32-545" >nul && set "HASUSERS=1"
+)
+if defined HASUSERS (
+  echo [OK] 已包含 Users 读权限，普通用户运行程序也能读到 token。
+) else (
+  echo [WARN] 权限里仍看不到 Users，普通用户启动程序时会报"无读取权限"。
+  echo        替代方案：用运行程序的账户执行 setx SAAS_UPDATE_TOKEN 你的token
 )
 
 echo.

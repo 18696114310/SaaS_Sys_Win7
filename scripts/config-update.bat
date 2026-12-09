@@ -31,7 +31,8 @@ if not "%TOKEN%"=="" (
     echo [WARN] 权限收紧失败，请手动执行：
     echo   icacls "%DATA%\update-token.txt" /inheritance:r /grant:r "*S-1-5-18:(R)" /grant:r "*S-1-5-32-544:(R)" /grant:r "*S-1-5-32-545:(R)"
   ) else (
-    echo [OK] 已收紧文件权限（SYSTEM、Administrators、Users 可读）
+    echo [OK] 已执行权限收紧（SYSTEM、Administrators、Users 可读）
+    echo      若之后以普通用户运行程序仍提示"无权读取"，请运行 fix-update-token.bat 做一次校验
   )
 )
 

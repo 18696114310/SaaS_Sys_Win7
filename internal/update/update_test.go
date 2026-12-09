@@ -14,16 +14,26 @@ import (
 
 const testToken = "test-readonly-token"
 
-// newReleaseServer 模拟 GitHub Releases API：latest 返回附件列表，asset 接口带 token 才返回内容。
+// newReleaseServer 模拟私有仓库：任何请求都必须带正确 token。
 func newReleaseServer(t *testing.T, manifest []byte, exe []byte) (*httptest.Server, *string) {
+	t.Helper()
+	return newReleaseServerWithAuth(t, manifest, exe, true)
+}
+
+// newReleaseServerWithAuth 模拟 GitHub Releases API：latest 返回附件列表，asset 接口返回内容。
+// requireAuth=true 表示私有仓库（匿名 401）；false 表示公开仓库（匿名可读）。
+func newReleaseServerWithAuth(t *testing.T, manifest []byte, exe []byte, requireAuth bool) (*httptest.Server, *string) {
 	t.Helper()
 	var lastAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+testToken {
+		auth := r.Header.Get("Authorization")
+		if requireAuth && auth != "Bearer "+testToken {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		lastAuth = r.Header.Get("Authorization")
+		if auth != "" {
+			lastAuth = auth
+		}
 		base := r.Host
 		switch r.URL.Path {
 		case "/releases/latest":
@@ -111,15 +121,33 @@ func TestDownloadRejectsWrongHash(t *testing.T) {
 	}
 }
 
+// 仓库公开后，没有 token 也必须能用——这是"免 token"的核心回归点。
 func TestLatestWithoutToken(t *testing.T) {
-	newReleaseServer(t, []byte("{}"), []byte("x"))
-	if _, err := Latest(""); err == nil {
-		t.Fatal("expected error when token is empty")
-	} else if !strings.Contains(err.Error(), "未配置更新 token") {
-		t.Fatalf("unexpected error: %v", err)
+	exe := []byte("fake")
+	newReleaseServerWithAuth(t, testManifest(exe, false), exe, false)
+	m, err := Latest("")
+	if err != nil {
+		t.Fatalf("公开仓库应支持匿名拉取，实际报错: %v", err)
+	}
+	if m.Version != "0.2.0" {
+		t.Fatalf("version=%q", m.Version)
 	}
 }
 
+// 门店机器上留着一张过期 token 时，不应把本来可用的更新功能锁死。
+func TestLatestFallsBackToAnonymousWhenTokenRejected(t *testing.T) {
+	exe := []byte("fake")
+	newReleaseServerWithAuth(t, testManifest(exe, false), exe, false)
+	m, err := Latest("expired-or-wrong-token")
+	if err != nil {
+		t.Fatalf("token 被拒时应退回匿名: %v", err)
+	}
+	if m.Version != "0.2.0" {
+		t.Fatalf("version=%q", m.Version)
+	}
+}
+
+// 私有仓库（匿名也读不到）仍然要报错，且错误里带上状态码，便于现场判断。
 func TestLatestWithBadToken(t *testing.T) {
 	exe := []byte("fake")
 	newReleaseServer(t, testManifest(exe, false), exe)
@@ -127,5 +155,26 @@ func TestLatestWithBadToken(t *testing.T) {
 		t.Fatal("expected error when token is rejected")
 	} else if !strings.Contains(err.Error(), "401") {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+// 匿名下载同样要能跑通（公开仓库的 asset 走 API + 302 到对象存储）。
+func TestDownloadWithoutToken(t *testing.T) {
+	exe := []byte("fake-windows-exe-anon")
+	newReleaseServerWithAuth(t, testManifest(exe, false), exe, false)
+	m, err := Latest("")
+	if err != nil {
+		t.Fatalf("Latest: %v", err)
+	}
+	tmp, err := Download(m, t.TempDir(), "")
+	if err != nil {
+		t.Fatalf("Download: %v", err)
+	}
+	got, err := os.ReadFile(tmp)
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	if string(got) != string(exe) {
+		t.Fatal("content mismatch")
 	}
 }

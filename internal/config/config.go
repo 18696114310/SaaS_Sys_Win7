@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+// TokenStatus 记录更新 token 的来源或失败原因。
+// 关键区别：文件不存在 / 文件存在但读不到 / 文件为空，这三者的处置办法完全不同，
+// 早期版本把它们统一报成"未配置"，导致现场排查被误导。
+type TokenStatus string
+
+const (
+	TokenFromEnv    TokenStatus = "env"        // 来自环境变量 SAAS_UPDATE_TOKEN
+	TokenFromFile   TokenStatus = "file"       // 来自数据目录 update-token.txt
+	TokenMissing    TokenStatus = "missing"    // 两处都没有
+	TokenUnreadable TokenStatus = "unreadable" // 文件存在但当前账户读不到
+	TokenEmpty      TokenStatus = "empty"      // 文件存在但内容为空
+)
+
 // Config 是服务运行配置。
 type Config struct {
 	Addr              string
@@ -22,8 +35,23 @@ type Config struct {
 	SessionTTL        time.Duration
 	BusinessDayCutoff int
 	Version           string
-	UpdateToken       string // 读取私有 GitHub Releases 的只读 token；为空则更新功能返回未配置错误
+	UpdateToken       string // 可选的 GitHub token；仓库公开后匿名即可检查更新，token 仅用于提额或回退私有源
+	TokenStatus       TokenStatus
 	ShopID            string // 门店标识，用于后续中央管控；当前仅写入状态，不参与业务决策
+}
+
+// TokenIssue 返回可直接展示的排查提示；token 正常时返回空串。
+func (c *Config) TokenIssue() string {
+	switch c.TokenStatus {
+	case TokenUnreadable:
+		return fmt.Sprintf("更新 token 文件 %s 存在，但当前运行账户无权读取：请以管理员身份运行 scripts\\fix-update-token.bat，或改用 Windows 服务方式运行（服务以 SYSTEM 启动可读）", TokenPath(c.DataDir))
+	case TokenEmpty:
+		return fmt.Sprintf("更新 token 文件 %s 内容为空：请以管理员身份运行 scripts\\config-update.bat 重新写入只读 token", TokenPath(c.DataDir))
+	case TokenMissing:
+		return fmt.Sprintf("未配置更新 token（匿名访问公开仓库仍可用，仅每 IP 每小时 60 次）：如需提额或回退私有源，请以管理员身份运行 scripts\\config-update.bat 写入 %s，或设置环境变量 SAAS_UPDATE_TOKEN", TokenPath(c.DataDir))
+	default:
+		return ""
+	}
 }
 
 // TokenPath 返回 token 文件位置，固定放在数据目录下，便于用 icacls 收紧权限。
@@ -36,16 +64,25 @@ func ShopIDPath(dataDir string) string {
 	return filepath.Join(dataDir, "shop-id.txt")
 }
 
-// readSecret 先读环境变量，再读文件；文件不存在返回空字符串。
-func readSecret(envKey, filePath string) string {
+// readSecret 先读环境变量，再读文件，并返回来源/失败原因。
+// 早期实现把所有失败都吞成空串，导致"权限不足"被误报成"未配置"。
+func readSecret(envKey, filePath string) (string, TokenStatus) {
 	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-		return v
+		return v, TokenFromEnv
 	}
 	b, err := os.ReadFile(filePath)
 	if err != nil {
-		return ""
+		if os.IsNotExist(err) {
+			return "", TokenMissing
+		}
+		// 权限不足、被占用、路径异常等一律归为不可读，提示里会带上具体路径。
+		return "", TokenUnreadable
 	}
-	return strings.TrimSpace(string(b))
+	v := strings.TrimSpace(string(b))
+	if v == "" {
+		return "", TokenEmpty
+	}
+	return v, TokenFromFile
 }
 
 // Parse 从命令行读取配置。service 参数由调用方单独处理，不在这里注册。
@@ -84,10 +121,11 @@ func Parse(args []string, version string) (*Config, error) {
 	if err := os.MkdirAll(backupDir, 0777); err != nil {
 		return nil, fmt.Errorf("创建备份目录失败 %s: %w", backupDir, err)
 	}
-	shopID := readSecret("SAAS_SHOP_ID", ShopIDPath(dir))
+	shopID, _ := readSecret("SAAS_SHOP_ID", ShopIDPath(dir))
 	if *shopIDFlag != "" {
 		shopID = strings.TrimSpace(*shopIDFlag)
 	}
+	token, tokenStatus := readSecret("SAAS_UPDATE_TOKEN", TokenPath(dir))
 	return &Config{
 		Addr:              *addr,
 		DataDir:           dir,
@@ -97,7 +135,8 @@ func Parse(args []string, version string) (*Config, error) {
 		SessionTTL:        time.Duration(*ttlHours) * time.Hour,
 		BusinessDayCutoff: *cutoff,
 		Version:           version,
-		UpdateToken:       readSecret("SAAS_UPDATE_TOKEN", TokenPath(dir)),
+		UpdateToken:       token,
+		TokenStatus:       tokenStatus,
 		ShopID:            shopID,
 	}, nil
 }
